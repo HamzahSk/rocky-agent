@@ -70,9 +70,11 @@ test('agent mode performs an approved file-writing tool call then returns a fina
   try {
     const { port } = server.address();
     const result = await new Promise((resolve, reject) => {
+      const childEnv = { ...process.env, ROCKYAI_CONFIG: path.join(project, '.rockyai-test-config.json'), ROCKYAI_ENDPOINT: `http://127.0.0.1:${port}/v1`, ROCKYAI_API_KEY: 'test-key' };
+      delete childEnv.NODE_TEST_CONTEXT;
       const child = spawn(process.execPath, [path.join(root, 'bin/rockyai.js'), 'agent', '--yes', '--quiet', 'Create hello.txt'], {
         cwd: project,
-        env: { ...process.env, ROCKYAI_CONFIG: path.join(project, '.rockyai-test-config.json'), ROCKYAI_ENDPOINT: `http://127.0.0.1:${port}/v1`, ROCKYAI_API_KEY: 'test-key' },
+        env: childEnv,
       });
       let stdout = '';
       let stderr = '';
