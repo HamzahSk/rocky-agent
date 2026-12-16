@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fallbackCalls } from '../lib/agent.js';
+import { fallbackCalls, handleSlashCommand } from '../lib/agent.js';
+import { loadSettings } from '../lib/settings.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -16,6 +17,27 @@ test('completion fallback parses nested and fenced JSON tool requests', () => {
   assert.deepEqual(raw[0].arguments, { path: 'x', content: 'nested } value' });
   const fenced = fallbackCalls('```json\n{"tool":"read_file","arguments":{"path":"README.md"}}\n```');
   assert.equal(fenced[0].name, 'read_file');
+});
+
+test('slash settings selector updates and persists a preference, never the API key', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'rockyai-slash-settings-'));
+  const previous = process.env.ROCKYAI_CONFIG;
+  const file = path.join(directory, 'config.json');
+  process.env.ROCKYAI_CONFIG = file;
+  const entries = ['1', 'selected-model', ''];
+  const rl = { question: (_prompt, callback) => callback(entries.shift()) };
+  const config = { endpoint: 'https://api.example/v1', model: 'old-model', api: 'chat-completions', timeout: 120000, maxTurns: 12, apiKey: 'keep-secret-only-in-memory' };
+  try {
+    await handleSlashCommand('/settings', config, {}, rl, [], root);
+    assert.equal(config.model, 'selected-model');
+    const saved = await loadSettings();
+    assert.equal(saved.model, 'selected-model');
+    assert.equal(Object.hasOwn(saved, 'apiKey'), false);
+  } finally {
+    if (previous === undefined) delete process.env.ROCKYAI_CONFIG;
+    else process.env.ROCKYAI_CONFIG = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('agent mode performs an approved file-writing tool call then returns a final answer', async () => {
@@ -45,7 +67,7 @@ test('agent mode performs an approved file-writing tool call then returns a fina
     const result = await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(root, 'bin/rockyai.js'), 'agent', '--yes', '--quiet', 'Create hello.txt'], {
         cwd: project,
-        env: { ...process.env, ROCKYAI_ENDPOINT: `http://127.0.0.1:${port}/v1`, ROCKYAI_API_KEY: 'test-key' },
+        env: { ...process.env, ROCKYAI_CONFIG: path.join(project, '.rockyai-test-config.json'), ROCKYAI_ENDPOINT: `http://127.0.0.1:${port}/v1`, ROCKYAI_API_KEY: 'test-key' },
       });
       let stdout = '';
       let stderr = '';

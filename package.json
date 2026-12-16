@@ -1,6 +1,6 @@
 {
   "name": "rockyai-cli",
-  "version": "0.2.0-alpha.1",
+  "version": "0.2.0-alpha.2",
   "description": "A tiny, endpoint-agnostic coding agent CLI for terminals, Termux, and CI.",
   "type": "module",
   "bin": {
