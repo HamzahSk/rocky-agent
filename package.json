@@ -1,6 +1,6 @@
 {
   "name": "rockyai-cli",
-  "version": "0.2.0-alpha.2",
+  "version": "0.2.0-alpha.3",
   "description": "A tiny, endpoint-agnostic coding agent CLI for terminals, Termux, and CI.",
   "type": "module",
   "bin": {
@@ -10,7 +10,7 @@
     "node": ">=18.17"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test --test-concurrency=1",
     "start": "node ./bin/rockyai.js"
   },
   "license": "MIT",

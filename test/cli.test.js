@@ -6,8 +6,18 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import { dirname, resolve } from 'node:path';
+import { chooseCommand } from '../lib/cli.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('bare rockyai opens chat by default, while explicit tasks can enter agent mode', () => {
+  assert.equal(chooseCommand({ _: [] }, true), 'chat');
+  assert.equal(chooseCommand({ _: ['agent', 'task'] }, false), 'agent');
+  assert.equal(chooseCommand({ _: ['task'] }, true), 'agent');
+  assert.equal(chooseCommand({ _: ['ask', 'question'] }, true), 'ask');
+  assert.equal(chooseCommand({ _: [], prompt: 'headless question' }, false), 'ask');
+});
+
 function execute(args, env) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(process.execPath, ['bin/rockyai.js', ...args], { cwd: root, env: { ...process.env, ...env } });
