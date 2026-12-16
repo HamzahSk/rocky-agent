@@ -1,123 +1,133 @@
 # rockyai
 
-CLI AI yang ringan, cepat, dan fleksibel untuk terminal, Termux, serta automation/CI. Mendukung API bergaya OpenAI (Chat Completions, Completions, Responses), endpoint HTTP kustom, streaming SSE, dan output teks/JSON/raw. **Tanpa dependency runtime**—hanya Node.js bawaan `fetch`.
+**RockyAI is a tiny, terminal-native coding agent**—in the spirit of Codex/OpenCode, but with no runtime dependencies and a deliberately small feature set. It can inspect the current project, search/read files, edit files, write new files, run project commands, and iterate with the model until the task is done. It also keeps the lightweight one-shot AI/API client modes.
 
-## Instalasi
+- npm tarball is about **17 KB** (far below the 5 MB target); zero runtime dependencies.
+- Node.js 18.17+; works in Termux, regular terminals, and headless CI.
+- OpenAI-compatible Chat Completions and Responses APIs; legacy Completions uses a compact JSON tool-call fallback.
+- File writes and shell commands ask for approval in an interactive terminal. Headless automation must explicitly pass `--yes` to approve them.
 
-Persyaratan: Node.js 18.17+ (sudah tersedia di Termux melalui paket `nodejs`).
+## Install / try
+
+From a checkout or downloaded GitHub source archive:
 
 ```sh
-# Dari checkout project ini, instal command rockyai secara global
 npm install -g .
 rockyai --help
-
-# Setelah package dipublikasikan ke registry npm, alternatifnya:
-# npm install -g rockyai-cli
-# npx rockyai-cli --help
 ```
 
-Atur credential melalui environment (direkomendasikan; jangan taruh key di repository):
+Set a provider endpoint and key. Secrets should go in environment variables, not project files:
 
 ```sh
 export ROCKYAI_API_KEY="your-api-key"
-# URL base API; default: https://api.openai.com/v1
-export ROCKYAI_ENDPOINT="https://api.openai.com/v1"
+export ROCKYAI_ENDPOINT="https://api.openai.com/v1"  # optional; this is the default
 export ROCKYAI_MODEL="gpt-4o-mini"
 ```
 
-Jalankan `rockyai --help` untuk daftar opsi.
+A GitHub prerelease is intended for early testing. Install it by downloading the source archive from the release page and running `npm install -g .` from the extracted directory. There are no platform-specific binaries to install.
 
-## Pemakaian
+## Coding agent
 
 ```sh
-# Satu prompt, teks langsung sebagai argumen
-rockyai "Jelaskan git rebase dengan singkat"
+# Interactive coding agent for the current directory
+rockyai
 
-# Opsi juga dapat ditaruh sebelum prompt
-rockyai --model gpt-4o-mini --system "Jawab dalam Bahasa Indonesia" "Apa itu HTTP?"
+# One task; approve each edit / command when asked
+rockyai "Find and fix the failing tests"
+rockyai agent "Add a health endpoint and update its tests"
 
-# Masuk ke mode percakapan interaktif; /clear dan /exit tersedia
-rockyai chat
+# Review the changes yourself afterward
+git diff
+```
 
-# Prompt panjang dari file atau stdin
-rockyai --prompt "Ringkas ini:" --input artikel.txt
-cat prompt.txt | rockyai --quiet
+The agent has project-scoped tools to list files, read files, search text, edit a unique file snippet, write a file, and run a shell command. Reads are automatic; writes and commands require confirmation. It skips common generated directories while listing/searching. It has a 12-round default model/tool loop (`--max-turns` can raise it to 30).
 
-# Pilih protokol API
-rockyai --api chat-completions "Halo"   # default: POST /chat/completions
-rockyai --api completions "Dahulu kala" # POST /completions
-rockyai --api responses "Halo"          # POST /responses
+```sh
+# Choose provider/model/protocol
+rockyai agent --endpoint https://gateway.example/v1 --model my-model \
+  --api chat-completions "Refactor the configuration loader"
 
-# Endpoint kompatibel OpenAI apa pun (server lokal, gateway, provider alternatif)
-rockyai -e https://gateway.example/v1 -k "$MY_KEY" -m my-model "Halo"
+# Responses API (provider must support function tools)
+rockyai agent --api responses "Add input validation"
 
-# Endpoint berbeda / API non-OpenAI: URL bebas + body JSON bebas
+# Explicitly auto-approve changes and commands (trusted CI only)
+ROCKYAI_API_KEY="$ROCKYAI_API_KEY" rockyai agent --yes --quiet \
+  "Fix the lint errors and run the relevant tests"
+```
+
+**Security:** `--yes` gives model-requested shell commands and file modifications automatic approval. Only use it for trusted tasks in a disposable or appropriately protected workspace. Without `--yes`, a non-interactive run refuses edits/commands and reports that approval is needed. File-operation paths are checked to stay inside the current project, including symlinks; an approved shell command still has the same filesystem access as your user account.
+
+Inside interactive mode, `/clear` resets conversation context and `/exit` quits. Use `--quiet` to keep the final answer on stdout and send tool activity to stderr, useful for automation.
+
+## Plain text / chat and generic HTTP APIs
+
+Use `ask` when you want an answer without project tools, or `chat` for a general interactive conversation:
+
+```sh
+rockyai ask "Explain this code in one paragraph"
+rockyai chat --api responses
+cat prompt.txt | rockyai ask --quiet
+```
+
+Supported protocol adapters append these routes to a base URL ending in `/v1`:
+
+```sh
+rockyai ask --api chat-completions "Hello"  # /chat/completions (default)
+rockyai ask --api completions "Once upon a time" # /completions
+rockyai ask --api responses "Hello"         # /responses
+```
+
+For nonstandard APIs, use the generic HTTP command with a full URL or path relative to `--endpoint`. Supply an arbitrary JSON body, method, and headers; print text, JSON, or raw body:
+
+```sh
 rockyai request https://service.example/v2/generate \
   --method POST --header "X-Client: rockyai" \
   --body-file body.json --format json
 
-# Bisa juga path relatif terhadap --endpoint. Melihat daftar model untuk endpoint /v1:
-rockyai --endpoint https://gateway.example/v1 models
-rockyai --endpoint https://gateway.example/v1 request /health --method GET
+rockyai request /health --method GET --endpoint https://my-service.example/api
 ```
 
-`--body-file` menerima object JSON. Untuk adapter OpenAI, isinya digabung dengan body standar sehingga opsi khusus provider (contoh `top_p`, `tools`, `response_format`) tetap bisa dipakai. Field standar seperti model, messages/input, stream, temperature, dan batas token dibuat oleh rockyai.
+The generic `request` mode works with arbitrary JSON/text HTTP endpoints. The **coding agent** needs a model API that supports the selected tool-call protocol (Chat Completions or Responses); the legacy Completions mode falls back to JSON tool instructions. Provider-specific fields can be merged into standard request bodies with `--body-file`.
 
-## Headless dan CI
+## Headless and GitHub Actions
 
-Mode one-shot tidak membutuhkan TTY. Gunakan `--quiet` untuk hanya mencetak jawaban, `--json` untuk response API lengkap, atau `--format raw` untuk body mentah. Kegagalan menghasilkan exit code bukan nol, cocok untuk GitHub Actions dan pipeline shell.
+One-shot `ask` needs no TTY. For a coding task in CI, explicitly use `agent --yes` because that permits model-requested edits and commands:
 
 ```yaml
-- name: Ask AI
+- name: RockyAI coding task
   env:
     ROCKYAI_API_KEY: ${{ secrets.ROCKYAI_API_KEY }}
-  run: npx --yes rockyai-cli --quiet --model gpt-4o-mini --prompt "Summarize this commit"
+  run: rockyai agent --yes --quiet "Update the changelog for this release"
 ```
 
-```sh
-# Piping
-printf 'Buat ringkasan singkat' | rockyai --quiet
+`--quiet` emits the final answer on stdout; the process exits nonzero on API/tool-loop errors. Keep credentials in CI secrets and review resulting diffs before merging.
 
-# Simpan jawaban sebagai teks
-rockyai --quiet "Tulis ringkasan" > summary.txt
+## Options and environment
 
-# Simpan response JSON lengkap untuk diproses selanjutnya
-rockyai --json --no-stream "Tulis ringkasan" > response.json
-```
-
-## Opsi penting
-
-| Opsi | Fungsi |
+| Option | Meaning |
 | --- | --- |
-| `-e, --endpoint URL` | Base URL API, atau URL penuh dengan `--api custom` |
-| `-k, --api-key KEY` | Bearer token; utamakan `ROCKYAI_API_KEY` |
-| `-m, --model NAME` | Nama model |
-| `--api STYLE` | `chat-completions`, `completions`, `responses`, atau `custom` |
-| `-p, --prompt TEXT` | Prompt; alternatifnya argumen posisi atau stdin |
-| `-s, --system TEXT` | System prompt / instructions |
-| `--input FILE` | Tambahkan isi file ke prompt; `-` berarti stdin |
-| `--body-file FILE` | Field JSON tambahan untuk request |
-| `--header "Name: value"` | Header tambahan; bisa diulang |
-| `--format text\|json\|raw` | Format keluaran; default `text` |
-| `--json` | Alias output JSON lengkap |
-| `--quiet` | Jawaban saja; nyaman untuk pipe dan CI |
-| `--stream` / `--no-stream` | Aktif/nonaktifkan streaming; TTY default streaming |
+| `-e, --endpoint URL` | API base URL; for `request`, also accepts the service base |
+| `-k, --api-key KEY` | Bearer key; prefer `ROCKYAI_API_KEY` |
+| `-m, --model NAME` | Model name |
+| `--api STYLE` | `chat-completions`, `responses`, `completions`, or `custom` |
+| `-p, --prompt TEXT` | Prompt/task; positional prompts and stdin also work |
+| `-s, --system TEXT` | System prompt for plain ask/chat |
+| `--input FILE` | Add a file to an ask prompt; `-` means stdin |
+| `--body-file FILE` | Merge JSON fields into standard API requests or pass a raw body to `request` |
+| `--header "Name: value"` | Extra HTTP header; repeatable |
 | `--temperature N` | Sampling temperature |
-| `--max-tokens N` | Batas token output |
-| `--timeout MS` | Batas waktu request; default 120000 ms |
-| `--verbose` | Tampilkan method dan URL request (tanpa API key) |
+| `--max-tokens N` | Output token limit |
+| `--max-turns N` | Agent model/tool rounds (default 12, maximum 30) |
+| `--yes` | Auto-approve agent edits and shell commands; use carefully |
+| `--timeout MS` | HTTP request timeout (default 120000) |
+| `--quiet` | Print final answer only to stdout |
+| `--json` / `--format text\|json\|raw` | Print full JSON response or choose response format |
+| `--stream` / `--no-stream` | Enable/disable streaming for ask/chat |
+| `--verbose` | Show request URL (never prints API key) |
 
-Environment variables: `ROCKYAI_API_KEY`, `ROCKYAI_ENDPOINT`, `ROCKYAI_MODEL`, `ROCKYAI_API`, `ROCKYAI_TIMEOUT`, serta fallback OpenAI `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_API_BASE`, `OPENAI_MODEL`.
+Environment variables: `ROCKYAI_API_KEY`, `ROCKYAI_ENDPOINT`, `ROCKYAI_MODEL`, `ROCKYAI_API`, `ROCKYAI_TIMEOUT`, plus fallbacks `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_API_BASE`, and `OPENAI_MODEL`.
 
-## Catatan kompatibilitas
-
-- Adapter standar mengirim Bearer auth dan mengenali bentuk respons Chat Completions, Completions, serta Responses API termasuk SSE.
-- Provider yang kompatibel OpenAI dapat digunakan dengan mengganti endpoint dan model. Untuk API yang struktur request/response-nya berbeda, `request` memberi kontrol penuh atas URL, method, header, body, dan format response.
-- `--api custom` mengirim body dari `--body-file` apa adanya (ditambah field `prompt` jika ada) ke URL endpoint persis seperti yang diberikan. Sertakan field `model` sendiri di file body bila API memerlukannya.
-- Tanpa API key, header auth tidak dikirim—berguna untuk endpoint lokal atau endpoint dengan auth header kustom.
-- Tidak ada telemetry, konfigurasi tersembunyi, atau dependency runtime.
-
-## Pengembangan
+## Development
 
 ```sh
 npm test

@@ -1,7 +1,7 @@
 {
   "name": "rockyai-cli",
-  "version": "0.1.0",
-  "description": "A tiny, endpoint-agnostic AI CLI for terminals, Termux, and CI.",
+  "version": "0.2.0-alpha.1",
+  "description": "A tiny, endpoint-agnostic coding agent CLI for terminals, Termux, and CI.",
   "type": "module",
   "bin": {
     "rockyai": "./bin/rockyai.js"
