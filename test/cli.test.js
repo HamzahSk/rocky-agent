@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import path from 'node:path';
 import { dirname, resolve } from 'node:path';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -33,7 +35,7 @@ test('headless ask sends a chat request and prints only the answer with --quiet'
   try {
     const { port } = server.address();
     const result = await execute(['--quiet', '--no-stream', 'hello cli'], {
-      ROCKYAI_ENDPOINT: `http://127.0.0.1:${port}/v1`, ROCKYAI_API_KEY: 'test-key',
+      ROCKYAI_CONFIG: path.join(os.tmpdir(), `rockyai-cli-test-${process.pid}.json`), ROCKYAI_ENDPOINT: `http://127.0.0.1:${port}/v1`, ROCKYAI_API_KEY: 'test-key',
     });
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.stdout, 'hello from model\n');

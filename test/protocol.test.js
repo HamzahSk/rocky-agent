@@ -23,6 +23,16 @@ test('makePayload supports chat, completions, responses, custom and provider fie
   assert.equal(response.max_output_tokens, 80);
   const custom = makePayload({ api: 'custom', model: 'm', prompt: 'hello', body: { input: 'custom' } });
   assert.deepEqual(custom, { input: 'custom', prompt: 'hello' });
+  const responseTools = makePayload({ api: 'responses', model: 'm', messages: [
+    { role: 'user', content: 'make a file' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', function: { name: 'write_file', arguments: '{"path":"x","content":"y"}' } }] },
+    { role: 'tool', tool_call_id: 'c1', content: 'Wrote x.' },
+  ], body: { tools: [{ type: 'function', function: { name: 'write_file', parameters: { type: 'object' } } }] } });
+  assert.deepEqual(responseTools.tools, [{ type: 'function', name: 'write_file', parameters: { type: 'object' } }]);
+  assert.deepEqual(responseTools.input.slice(1), [
+    { type: 'function_call', call_id: 'c1', name: 'write_file', arguments: '{"path":"x","content":"y"}' },
+    { type: 'function_call_output', call_id: 'c1', output: 'Wrote x.' },
+  ]);
 });
 
 test('extractText recognizes common response schemas', () => {
