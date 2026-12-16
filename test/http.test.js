@@ -35,12 +35,14 @@ test('requestApi surfaces useful HTTP errors', async () => {
   });
 });
 
-test('requestApi parses server-sent events into streamed text', async () => {
+test('requestApi parses server-sent events into streamed text and forwards deltas to a UI callback', async () => {
   await withServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end('data: {"choices":[{"delta":{"content":"streamed"}}]}\n\ndata: [DONE]\n\n');
   }, async (url) => {
-    const result = await requestApi({ url, api: 'chat-completions', stream: true });
+    const deltas = [];
+    const result = await requestApi({ url, api: 'chat-completions', stream: true, onStream: (delta) => deltas.push(delta) });
     assert.equal(result.streamedText, 'streamed');
+    assert.deepEqual(deltas, ['streamed']);
   });
 });
