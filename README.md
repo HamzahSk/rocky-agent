@@ -1,8 +1,8 @@
 # rockyai
 
-**`rockyai` is a tiny, terminal-native AI CLI.** Run `rockyai` and you land in a futuristic interactive chat console—set a provider/API with slash commands, then chat right there. Switch to coding-agent tools when you want it to inspect and change your project. Built in Node.js with zero runtime dependencies.
+**`rockyai` is a tiny, terminal-native AI agent CLI.** Run `rockyai` to open a full-screen coding-agent console; describe a task and it can inspect your project, then ask before edits or commands. Use `/settings` to configure the provider/API without leaving the UI. Choose `/mode chat` or run `rockyai chat` for plain conversation. Built in Node.js with zero runtime dependencies.
 
-- npm package is around **29 KB** compressed (under the 5 MB target).
+- npm package is around **32 KB** compressed (under the 5 MB target).
 - Node.js 18.17+; works in Termux, regular terminals, and headless CI.
 - OpenAI-compatible Chat Completions and Responses; legacy Completions has a JSON tool-call fallback.
 - File writes and shell commands need approval in interactive coding-agent mode. Headless automation must explicitly pass `--yes` to auto-approve.
@@ -22,7 +22,7 @@ rockyai --help
 rockyai
 ```
 
-In a TTY, this opens a full-screen interactive chat console that adapts to terminal size. Use ↑/↓ for prompt history and slash-command suggestions, ←/→ to edit the input, Page Up/Down to scroll, and Ctrl+C to cancel a request (or exit when idle). Type `/` and use the arrow keys, Tab, and Enter to choose commands; `/settings` opens the keyboard-navigable provider/model menu. If no key is configured, enter `/key` for masked, session-only input or set `ROCKYAI_API_KEY`. Non-TTY pipes and CI keep the line-oriented/headless behavior.
+In a TTY, bare `rockyai` starts in **agent mode** in a full-screen console that adapts to terminal size. Describe a task to have the agent inspect the current project. Use ↑/↓ for prompt history and slash-command suggestions, ←/→ to edit input, Page Up/Down to scroll, and Ctrl+C to cancel a request (or exit when idle). Type `/` and use arrows, Tab, and Enter to choose commands; `/settings` opens the keyboard-navigable provider/model menu. Agent requests, tool activity, and answers stay in the full-screen UI; only approval prompts temporarily switch to the normal terminal view, then restore it. If no key is configured, enter `/key` for masked, session-only input or set `ROCKYAI_API_KEY`. Use `/mode chat` or `rockyai chat` for plain conversation. Non-TTY pipes and CI retain line-oriented/headless behavior.
 
 Built-in compatible provider presets: OpenAI, OpenRouter, Groq, Together AI, Ollama (local), and custom endpoint. Provider/model availability and tool support depend on the provider and account.
 
@@ -37,8 +37,8 @@ Built-in compatible provider presets: OpenAI, OpenRouter, Groq, Together AI, Oll
 /key                enter a hidden, session-only API key
 /status             show active provider and settings
 /approval           ask before edits, or auto-approve this session
-/mode agent         enable coding-agent tools for this session
-/mode chat          switch back to normal chat
+/mode agent         use coding-agent tools (default in a TTY)
+/mode chat          switch to normal chat
 /clear              clear conversation context
 /exit               quit
 ```
@@ -47,7 +47,7 @@ Preferences (provider, endpoint, model, API style, sampling/output limits) save 
 
 ## Coding-agent mode
 
-The default `rockyai` session is chat-first. To let the assistant read/search/edit project files and run commands, switch with `/mode agent`, or launch directly:
+Bare `rockyai` starts in agent mode in a TTY. For an explicit one-shot coding task, run:
 
 ```sh
 rockyai agent "Find and fix the failing tests"

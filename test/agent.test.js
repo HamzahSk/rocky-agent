@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fallbackCalls, handleSlashCommand } from '../lib/agent.js';
+import { fallbackCalls, handleSlashCommand, runAgentTurn } from '../lib/agent.js';
 import { loadSettings } from '../lib/settings.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,6 +17,30 @@ test('completion fallback parses nested and fenced JSON tool requests', () => {
   assert.deepEqual(raw[0].arguments, { path: 'x', content: 'nested } value' });
   const fenced = fallbackCalls('```json\n{"tool":"read_file","arguments":{"path":"README.md"}}\n```');
   assert.equal(fenced[0].name, 'read_file');
+});
+
+test('agent turn reports progress through callbacks without writing over a full-screen UI', async () => {
+  const server = createServer(async (req, res) => {
+    assert.equal(req.url, '/v1/chat/completions');
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Done in the UI.' } }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const statuses = [];
+  const finals = [];
+  try {
+    const { port } = server.address();
+    const answer = await runAgentTurn({
+      task: 'Inspect the project', history: [], root, args: {}, rl: null,
+      config: { endpoint: `http://127.0.0.1:${port}/v1`, api: 'chat-completions', model: 'test-model', timeout: 5000, maxTurns: 2 },
+      onStatus: (status) => statuses.push(status), onFinal: (text) => finals.push(text),
+    });
+    assert.equal(answer, 'Done in the UI.');
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+  assert.deepEqual(statuses, ['Reading project and planning']);
+  assert.deepEqual(finals, ['Done in the UI.']);
 });
 
 test('slash settings selector updates and persists a preference, never the API key', async () => {

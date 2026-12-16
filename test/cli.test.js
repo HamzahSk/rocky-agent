@@ -10,7 +10,7 @@ import { chooseCommand } from '../lib/cli.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-test('bare rockyai opens chat by default, while explicit tasks can enter agent mode', () => {
+test('bare rockyai enters the interactive shell, while explicit tasks can enter one-shot agent mode', () => {
   assert.equal(chooseCommand({ _: [] }, true), 'chat');
   assert.equal(chooseCommand({ _: [] }, false), 'chat');
   assert.equal(chooseCommand({ _: ['agent', 'task'] }, false), 'agent');

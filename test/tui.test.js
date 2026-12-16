@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FullscreenChat } from '../lib/tui.js';
 
-function makeTui() {
+function makeTui(args = {}) {
   const ui = new FullscreenChat({
     config: { provider: 'custom', model: 'demo', endpoint: 'http://localhost/v1', api: 'chat-completions', timeout: 1000 },
-    args: {},
+    args,
   });
   ui.draw = () => {};
   return ui;
@@ -63,6 +63,32 @@ test('session API key entry masks input and does not persist the secret', async 
   assert.equal(ui.config.apiKey, 'private-token');
 });
 
+test('message rendering strips terminal control sequences from model output', () => {
+  const ui = makeTui();
+  ui.pushMessage('assistant', 'safe\x1b[2Jtext\rsecond line');
+  assert.equal(ui.messages[0].text, 'safetext\nsecond line');
+});
+
+test('bare TTY UI starts in agent mode while explicit chat stays plain chat', () => {
+  assert.equal(makeTui().mode, 'agent');
+  assert.equal(makeTui({ _: ['chat'] }).mode, 'chat');
+});
+
+test('Unicode cursor editing and history draft restoration work', async () => {
+  const ui = makeTui();
+  for (const char of ['a', '😀', 'b']) await ui.onKey(char, { name: char });
+  await ui.onKey('', { name: 'left' });
+  await ui.onKey('', { name: 'backspace' });
+  assert.equal(ui.input, 'ab');
+  await ui.onKey('', { name: 'return' });
+  assert.equal((await ui.nextAction()).text, 'ab');
+  for (const char of 'draft') await ui.onKey(char, { name: char });
+  await ui.onKey('', { name: 'up' });
+  assert.equal(ui.input, 'ab');
+  await ui.onKey('', { name: 'down' });
+  assert.equal(ui.input, 'draft');
+});
+
 test('Ctrl-C cancels active requests and exits even from a modal', async () => {
   const ui = makeTui();
   const controller = new AbortController();
@@ -74,4 +100,7 @@ test('Ctrl-C cancels active requests and exits even from a modal', async () => {
   await ui.onKey('\u0003', { name: 'c', ctrl: true });
   await modalDone;
   assert.equal((await ui.nextAction()).type, 'exit');
+  const eof = makeTui();
+  await eof.onKey('\\u0004', { name: 'd', ctrl: true });
+  assert.equal((await eof.nextAction()).type, 'exit');
 });
