@@ -1,0 +1,18 @@
+{
+  "name": "rockyai-cli",
+  "version": "0.1.0",
+  "description": "A tiny, endpoint-agnostic AI CLI for terminals, Termux, and CI.",
+  "type": "module",
+  "bin": {
+    "rockyai": "./bin/rockyai.js"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node ./bin/rockyai.js"
+  },
+  "license": "MIT",
+  "files": ["bin", "lib", "README.md", "LICENSE"]
+}
