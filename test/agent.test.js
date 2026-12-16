@@ -24,14 +24,19 @@ test('slash settings selector updates and persists a preference, never the API k
   const previous = process.env.ROCKYAI_CONFIG;
   const file = path.join(directory, 'config.json');
   process.env.ROCKYAI_CONFIG = file;
-  const entries = ['1', 'selected-model', ''];
+  const entries = ['2', 'selected-model', ''];
   const rl = { question: (_prompt, callback) => callback(entries.shift()) };
   const config = { endpoint: 'https://api.example/v1', model: 'old-model', api: 'chat-completions', timeout: 120000, maxTurns: 12, apiKey: 'keep-secret-only-in-memory' };
   try {
     await handleSlashCommand('/settings', config, {}, rl, [], root);
     assert.equal(config.model, 'selected-model');
+    await handleSlashCommand('/provider ollama', config, {}, rl, [], root);
+    assert.equal(config.provider, 'ollama');
+    assert.equal(config.endpoint, 'http://localhost:11434/v1');
+    assert.equal(config.model, 'llama3.2');
     const saved = await loadSettings();
-    assert.equal(saved.model, 'selected-model');
+    assert.equal(saved.model, 'llama3.2');
+    assert.equal(saved.provider, 'ollama');
     assert.equal(Object.hasOwn(saved, 'apiKey'), false);
   } finally {
     if (previous === undefined) delete process.env.ROCKYAI_CONFIG;
