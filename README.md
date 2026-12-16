@@ -57,7 +57,7 @@ ROCKYAI_API_KEY="$ROCKYAI_API_KEY" rockyai agent --yes --quiet \
 
 **Security:** `--yes` gives model-requested shell commands and file modifications automatic approval. Only use it for trusted tasks in a disposable or appropriately protected workspace. Without `--yes`, a non-interactive run refuses edits/commands and reports that approval is needed. File-operation paths are checked to stay inside the current project, including symlinks; an approved shell command still has the same filesystem access as your user account.
 
-Inside interactive mode, `/clear` resets conversation context and `/exit` quits. Use `--quiet` to keep the final answer on stdout and send tool activity to stderr, useful for automation.
+Inside the interactive CLI, type `/` to show available slash commands. `/settings` opens a numbered selector for model, endpoint, API style, temperature, token limit, timeout, agent turns, output format, approval mode, and API key. Settings are saved to `~/.config/rockyai/config.json` (or `$XDG_CONFIG_HOME/rockyai/config.json`) with private file permissions; `ROCKYAI_CONFIG` can point to another file. CLI flags and environment variables override saved preferences. API keys entered with `/key` are masked and kept in memory for that session only; use `ROCKYAI_API_KEY` for persistence. Approval mode chosen with `/approval` also applies only to the current session. `/clear` resets conversation context and `/exit` quits. Use `--quiet` to keep the final answer on stdout and send tool activity to stderr, useful for automation.
 
 ## Plain text / chat and generic HTTP APIs
 
