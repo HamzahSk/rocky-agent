@@ -104,3 +104,17 @@ test('Ctrl-C cancels active requests and exits even from a modal', async () => {
   await eof.onKey('\\u0004', { name: 'd', ctrl: true });
   assert.equal((await eof.nextAction()).type, 'exit');
 });
+
+test('page scrolling clamps to available content and returns to newest messages', async () => {
+  const ui = makeTui();
+  ui.draw = FullscreenChat.prototype.draw.bind(ui);
+  const original = process.stdout.write;
+  process.stdout.write = () => true;
+  try {
+    for (let i = 0; i < 50; i++) ui.messages.push({ role: 'user', text: `message ${i}` });
+    for (let i = 0; i < 100; i++) await ui.onKey('', { name: 'pageup' });
+    assert.ok(ui.scroll > 0 && ui.scroll < 800);
+    for (let i = 0; i < 100; i++) await ui.onKey('', { name: 'pagedown' });
+    assert.equal(ui.scroll, 0);
+  } finally { process.stdout.write = original; }
+});
