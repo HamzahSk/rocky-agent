@@ -140,3 +140,9 @@ npm pack --dry-run
 ```
 
 MIT License.
+
+### Local web chat
+
+Run `rockyai --web` and open **http://localhost:3000**. Use `--port 3001` to choose another port. The server listens on loopback only; press Ctrl+C in the terminal to stop it. It uses the same saved provider settings, environment variables and CLI options as the terminal (`--model`, `--endpoint`, etc.). API keys remain on the server and are not sent to the browser.
+
+All tabs connected to that server share the same in-memory chat and see updates together. History is cleared when the server stops; it is not synchronized with a separate CLI session. Web mode currently supports plain chat, not coding-agent tools or terminal settings changes. Configure settings in the CLI before starting the server.

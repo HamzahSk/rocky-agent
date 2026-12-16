@@ -10,7 +10,7 @@
     "node": ">=18.17"
   },
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/agent.test.js test/cli.test.js test/http.test.js test/protocol.test.js test/settings.test.js test/tui.test.js",
+    "test": "node --test --test-concurrency=1 test/agent.test.js test/cli.test.js test/http.test.js test/protocol.test.js test/settings.test.js test/tui.test.js test/web.test.js",
     "start": "node ./bin/rockyai.js"
   },
   "license": "MIT",
