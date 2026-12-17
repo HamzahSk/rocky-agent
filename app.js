@@ -28,7 +28,7 @@ const DEFAULT_SETTINGS = {
   approval: 'ask',
   system: '',
   headers: '',
-  github: { on: false, token: '', repo: '', ref: '' },
+  github: { on: false, repo: '', ref: '' },
 };
 
 function load(key, fallback) {
@@ -190,6 +190,11 @@ const storedSettings = load(STORAGE.settings, null);
 let settings = { ...DEFAULT_SETTINGS, ...(storedSettings && typeof storedSettings === 'object' ? storedSettings : {}) };
 if (!settings.github || typeof settings.github !== 'object') settings.github = { ...DEFAULT_SETTINGS.github };
 else settings.github = { ...DEFAULT_SETTINGS.github, ...settings.github };
+// Personal access tokens are no longer used (GitHub App only) — purge any stored one.
+if ('token' in settings.github) {
+  delete settings.github.token;
+  try { localStorage.setItem(STORAGE.settings, JSON.stringify(settings)); } catch { /* ignore */ }
+}
 let histories = load(STORAGE.history, { agent: [], chat: [] });
 let feed = load(STORAGE.feed, []);
 let workspace = load(STORAGE.workspace, {});
@@ -203,8 +208,8 @@ let currentFilePath = null; // null = new file modal
 let fileSource = 'local'; // 'local' | 'gh'
 let ghFileMeta = null;
 let feedNodes = [];
-// GitHub OAuth session as reported by /api/github-auth (the token itself never reaches the browser).
-let ghAuth = { configured: false, connected: false, login: null, avatar: null };
+// GitHub App session as reported by /api/github-auth (tokens never reach the browser).
+let ghAuth = { configured: false, connected: false, login: null, avatar: null, installUrl: null, repoCount: null, accounts: '' };
 
 // One history per mode: tool messages never leak into plain chat requests.
 if (Array.isArray(histories)) histories = { agent: histories, chat: [] };
@@ -273,7 +278,7 @@ function applyChrome() {
   const ghOn = Boolean(settings.github?.on);
   $('ghLoadBtn').disabled = !ghOn;
   $('ghEmpty').textContent = ghOn
-    ? (ghAuth.connected || settings.github.repo ? 'Pilih / ketik owner/repo lalu tekan ⟳.' : 'Login dengan GitHub, atau ketik owner/repo publik lalu tekan ⟳.')
+    ? (ghAuth.connected || settings.github.repo ? 'Pilih / ketik owner/repo lalu tekan ⟳.' : 'Hubungkan GitHub App, atau ketik owner/repo publik lalu tekan ⟳.')
     : 'Connector GitHub belum aktif — aktifkan di Pengaturan.';
   renderGithubAuth();
   if (settings.github.repo && !$('ghRepo').value) $('ghRepo').value = settings.github.repo;
@@ -708,15 +713,19 @@ async function githubApi(action, params = {}) {
   const res = await fetch('/api/github', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    // With an OAuth session the server reads the token from its httpOnly cookie.
-    body: JSON.stringify({ settings: { token: ghAuth.connected ? undefined : (settings.github?.token || undefined) }, action, ...params }),
+    // The server reads the GitHub App session from its httpOnly cookie — no token in the body.
+    body: JSON.stringify({ action, ...params }),
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const error = new Error(json.error || `HTTP ${res.status}`);
+    error.status = res.status;
+    throw error;
+  }
   return json.data;
 }
 
-/* ---- GitHub OAuth (no personal access token needed) ---- */
+/* ---- GitHub App connector (no personal access token) ---- */
 function safeAvatar(url) {
   return /^https:\/\/avatars\.githubusercontent\.com\//.test(String(url || '')) ? url : '';
 }
@@ -724,6 +733,8 @@ function safeAvatar(url) {
 function renderGithubAuth() {
   const connected = Boolean(ghAuth.connected);
   const avatar = safeAvatar(ghAuth.avatar);
+  const canInstall = Boolean(ghAuth.installUrl);
+  const noRepos = connected && ghAuth.repoCount === 0;
   // Sidebar
   $('ghAccount').hidden = !connected;
   if (connected) {
@@ -732,22 +743,24 @@ function renderGithubAuth() {
     $('ghAvatar').hidden = !avatar;
   }
   $('ghConnectSideBtn').hidden = connected || !ghAuth.configured;
+  $('ghInstallSideBtn').hidden = !(noRepos && canInstall);
   // Settings card
-  const card = $('ghCard');
-  card.dataset.state = connected ? 'connected' : 'off';
+  $('ghCard').dataset.state = connected ? 'connected' : 'off';
   $('ghCardAvatar').hidden = !(connected && avatar);
   if (connected && avatar && $('ghCardAvatar').getAttribute('src') !== avatar) $('ghCardAvatar').src = avatar;
-  $('ghCardTitle').textContent = connected ? `Terhubung sebagai @${ghAuth.login || 'github'}` : 'Akun GitHub belum terhubung';
-  $('ghCardSub').textContent = connected
-    ? 'Repo privat, rate limit 5.000/jam, dan code search aktif.'
-    : ghAuth.configured
-      ? 'Login lewat GitHub OAuth — tanpa membuat token manual.'
-      : 'OAuth belum diatur di server: set GITHUB_CLIENT_ID & GITHUB_CLIENT_SECRET (lihat README).';
+  $('ghCardTitle').textContent = connected ? `Terhubung sebagai @${ghAuth.login || 'github'}` : 'GitHub App belum terhubung';
+  let sub;
+  if (!ghAuth.configured) sub = 'GitHub App belum diatur di server: set GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET & GITHUB_APP_SLUG (lihat README).';
+  else if (!connected) sub = canInstall ? 'Install RockyAI GitHub App, pilih repo, lalu login — tanpa token.' : 'Login lewat GitHub App — tanpa token.';
+  else if (ghAuth.repoCount == null) sub = 'Memeriksa repo yang diizinkan…';
+  else if (ghAuth.repoCount === 0) sub = 'App belum di-install di repo mana pun — tekan "Atur akses repo".';
+  else sub = `${ghAuth.repoCount} repo dapat diakses lewat GitHub App${ghAuth.accounts ? ` (${ghAuth.accounts})` : ''}.`;
+  $('ghCardSub').textContent = sub;
   $('ghConnectBtn').hidden = connected;
   $('ghConnectBtn').disabled = !ghAuth.configured;
+  $('ghManageBtn').hidden = !(connected && canInstall);
   $('ghDisconnectBtn').hidden = !connected;
-  // The PAT fallback only matters when OAuth is unavailable.
-  $('ghAdvanced').hidden = connected;
+  $('ghLoginOnlyNote').hidden = connected || !ghAuth.configured || !canInstall;
 }
 
 async function refreshGithubAuth() {
@@ -760,26 +773,34 @@ async function refreshGithubAuth() {
       connected: Boolean(data.connected),
       login: data.login || null,
       avatar: data.avatar || null,
+      installUrl: data.installUrl || null,
+      repoCount: null,
+      accounts: '',
     };
   } catch {
-    ghAuth = { configured: false, connected: false, login: null, avatar: null };
+    ghAuth = { configured: false, connected: false, login: null, avatar: null, installUrl: null, repoCount: null, accounts: '' };
   }
-  renderGithubAuth();
+  ghReposLoaded = false;
   applyChrome();
-  if (ghAuth.connected && settings.github?.on) loadGithubRepoOptions();
+  if (ghAuth.connected) loadGithubRepoOptions();
 }
 
-function startGithubLogin() {
+/** Leave the SPA for a GitHub flow (install / login), keeping current settings. */
+function goToGithub(action) {
   if (busy) { toast('Tunggu request selesai atau tekan Berhenti dulu.', 'error'); return; }
-  if (!ghAuth.configured) { toast('OAuth GitHub belum dikonfigurasi di server.', 'error'); return; }
-  // Keep whatever is in the settings form, and switch the connector on.
+  if (!ghAuth.configured) { toast('GitHub App belum dikonfigurasi di server.', 'error'); return; }
   if (!$('settingsModal').hidden) {
     try { settings = collectSettingsForm(); } catch { /* invalid draft — keep stored settings */ }
   }
   settings.github = { ...settings.github, on: true };
   save(STORAGE.settings, settings);
   persistAll();
-  window.location.assign('/api/github-auth?action=login');
+  window.location.assign(`/api/github-auth?action=${action}`);
+}
+
+function connectGithub() {
+  // Installing first lets the user pick repositories; the setup redirect then signs them in.
+  goToGithub(ghAuth.installUrl ? 'install' : 'login');
 }
 
 async function disconnectGithub() {
@@ -788,10 +809,9 @@ async function disconnectGithub() {
   } catch { /* cookie may already be gone */ }
   ghTreeCache.clear();
   $('ghRepoList').replaceChildren();
-  ghAuth = { ...ghAuth, connected: false, login: null, avatar: null };
-  renderGithubAuth();
+  ghAuth = { ...ghAuth, connected: false, login: null, avatar: null, repoCount: null, accounts: '' };
   applyChrome();
-  toast('Akun GitHub diputuskan.');
+  toast('GitHub App diputuskan dari browser ini.');
 }
 
 let ghReposLoaded = false;
@@ -800,32 +820,46 @@ async function loadGithubRepoOptions() {
   ghReposLoaded = true;
   try {
     const data = await githubApi('repos');
-    const list = $('ghRepoList');
+    const repos = Array.isArray(data.repos) ? data.repos : [];
     const fragment = document.createDocumentFragment();
-    for (const repo of data.repos || []) {
+    for (const repo of repos) {
       const option = document.createElement('option');
       option.value = repo.full_name;
       if (repo.private) option.label = `${repo.full_name} · privat`;
       fragment.append(option);
     }
-    list.replaceChildren(fragment);
-  } catch {
+    $('ghRepoList').replaceChildren(fragment);
+    ghAuth.repoCount = repos.length;
+    ghAuth.accounts = (data.installations || []).map((item) => `@${item.account}`).join(', ');
+    if (data.installUrl) ghAuth.installUrl = data.installUrl;
+    // Pre-fill the sidebar with the first allowed repo when nothing is chosen yet.
+    if (repos.length && !$('ghRepo').value) $('ghRepo').value = settings.github.repo || repos[0].full_name;
+  } catch (error) {
     ghReposLoaded = false;
+    if (error.status === 401) ghAuth = { ...ghAuth, connected: false };
   }
+  applyChrome();
 }
 
-/** Handle `?github=connected|error` after the OAuth redirect back to /app. */
-function handleOAuthReturn() {
+/** Handle `?github=…` after GitHub redirects back to /app. */
+function handleGithubReturn() {
   const params = new URLSearchParams(window.location.search);
   const status = params.get('github');
   if (!status) return;
-  if (status === 'connected') {
-    settings.github = { ...settings.github, on: true };
-    save(STORAGE.settings, settings);
-    setTimeout(() => toast('Akun GitHub terhubung ✓'), 50);
+  const messages = {
+    connected: 'GitHub App terhubung ✓',
+    installed: 'GitHub App terpasang — repo yang Anda pilih siap dibaca ✓',
+    requested: 'Permintaan install dikirim ke admin organisasi. Login lagi setelah disetujui.',
+  };
+  if (messages[status]) {
+    if (status !== 'requested') {
+      settings.github = { ...settings.github, on: true };
+      save(STORAGE.settings, settings);
+    }
+    setTimeout(() => toast(messages[status]), 50);
   } else {
     const reason = params.get('reason') || 'tidak diketahui';
-    setTimeout(() => toast(`Login GitHub gagal: ${reason}`, 'error'), 50);
+    setTimeout(() => toast(`GitHub gagal: ${reason}`, 'error'), 50);
   }
   params.delete('github');
   params.delete('reason');
@@ -1313,7 +1347,6 @@ function fillSettingsForm() {
   $('setSystem').value = settings.system;
   $('setHeaders').value = settings.headers;
   $('setGithubOn').checked = Boolean(settings.github?.on);
-  $('setGithubToken').value = settings.github?.token || '';
   $('setGithubRepo').value = settings.github?.repo || '';
   $('setGithubRef').value = settings.github?.ref || '';
   updateApprovalNote();
@@ -1352,7 +1385,6 @@ function collectSettingsForm() {
 
   const github = {
     on: $('setGithubOn').checked,
-    token: $('setGithubToken').value.trim(),
     repo: $('setGithubRepo').value.trim(),
     ref: $('setGithubRef').value.trim(),
   };
@@ -1395,7 +1427,6 @@ function saveSettingsFromForm() {
   settings = next;
   save(STORAGE.settings, settings);
   ghTreeCache.clear();
-  if (ghAuth.connected && settings.github.on) loadGithubRepoOptions();
   $('ghRepo').value = settings.github.repo || '';
   $('ghRef').value = settings.github.ref || '';
   applyChrome();
@@ -1552,8 +1583,11 @@ function wire() {
   $('fileDeleteBtn').addEventListener('click', () => confirmAction($('fileDeleteBtn'), 'Hapus permanen?', deleteFile));
 
   $('ghLoadBtn').addEventListener('click', loadGithubRepo);
-  $('ghConnectBtn').addEventListener('click', startGithubLogin);
-  $('ghConnectSideBtn').addEventListener('click', startGithubLogin);
+  $('ghConnectBtn').addEventListener('click', connectGithub);
+  $('ghConnectSideBtn').addEventListener('click', connectGithub);
+  $('ghLoginOnlyBtn').addEventListener('click', () => goToGithub('login'));
+  $('ghManageBtn').addEventListener('click', () => goToGithub('install'));
+  $('ghInstallSideBtn').addEventListener('click', () => goToGithub('install'));
   $('ghDisconnectBtn').addEventListener('click', () => confirmAction($('ghDisconnectBtn'), 'Yakin?', disconnectGithub));
   for (const id of ['ghRepo', 'ghRef']) {
     $(id).addEventListener('keydown', (event) => {
@@ -1646,7 +1680,7 @@ function renderGithubList(repo, ref, tree) {
 
 /* ---------------- init ---------------- */
 function init() {
-  handleOAuthReturn();
+  handleGithubReturn();
   wire();
   applyChrome();
   updateSessionTitle();
