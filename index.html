@@ -49,7 +49,8 @@
           <img id="ghAvatar" alt="" width="20" height="20" decoding="async">
           <span>@<strong id="ghLogin"></strong></span>
         </div>
-        <button type="button" class="btn github small block" id="ghConnectSideBtn" hidden><svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> Login dengan GitHub</button>
+        <button type="button" class="btn github small block" id="ghConnectSideBtn" hidden><svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> Hubungkan GitHub App</button>
+        <button type="button" class="btn ghost small block" id="ghInstallSideBtn" hidden>＋ Pilih repo untuk RockyAI</button>
         <div class="gh-row">
           <input id="ghRepo" list="ghRepoList" spellcheck="false" placeholder="owner/repo" aria-label="Repository GitHub">
           <datalist id="ghRepoList"></datalist>
@@ -199,12 +200,16 @@
           <div class="gh-card" id="ghCard" data-state="off">
             <img id="ghCardAvatar" alt="" width="36" height="36" decoding="async" hidden>
             <div class="gh-card-text">
-              <strong id="ghCardTitle">Akun GitHub belum terhubung</strong>
-              <span id="ghCardSub">Login lewat GitHub OAuth — tanpa membuat token manual.</span>
+              <strong id="ghCardTitle">GitHub App belum terhubung</strong>
+              <span id="ghCardSub">Install RockyAI GitHub App, pilih repo, lalu login — tanpa token.</span>
             </div>
-            <button type="button" class="btn github small" id="ghConnectBtn"><svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> Hubungkan GitHub</button>
-            <button type="button" class="btn ghost small danger-ghost" id="ghDisconnectBtn" hidden>Putuskan</button>
+            <div class="btn-row">
+              <button type="button" class="btn github small" id="ghConnectBtn"><svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg> Hubungkan GitHub App</button>
+              <button type="button" class="btn ghost small" id="ghManageBtn" hidden>Atur akses repo</button>
+              <button type="button" class="btn ghost small danger-ghost" id="ghDisconnectBtn" hidden>Putuskan</button>
+            </div>
           </div>
+          <p class="note" id="ghLoginOnlyNote" hidden>Sudah pernah install app-nya? <button type="button" class="link-btn" id="ghLoginOnlyBtn">Login saja</button></p>
           <div class="grid2">
             <label class="field"><span>Repo default</span>
               <input id="setGithubRepo" spellcheck="false" placeholder="owner/nama">
@@ -213,13 +218,7 @@
               <input id="setGithubRef" spellcheck="false" placeholder="main">
             </label>
           </div>
-          <p class="note">Access token OAuth disimpan terenkripsi di cookie httpOnly (tidak bisa dibaca JavaScript) dan hanya dipakai fungsi <code>/api/github</code> untuk meneruskan request ke api.github.com. Tanpa login, repo publik tetap bisa dibaca (rate limit 60 request/jam per IP).</p>
-          <details class="adv" id="ghAdvanced">
-            <summary>Alternatif: personal access token (hanya bila OAuth belum diatur di server)</summary>
-            <label class="field"><span>GitHub token <small class="muted">— diabaikan saat akun OAuth terhubung</small></span>
-              <input id="setGithubToken" type="password" spellcheck="false" placeholder="ghp_…" autocomplete="off">
-            </label>
-          </details>
+          <p class="note">RockyAI memakai <strong>GitHub App</strong> dengan izin baca-saja (<em>Contents</em> &amp; <em>Metadata</em>), hanya untuk repo yang Anda pilih saat install. Token akses berumur pendek, diperbarui otomatis, dan disimpan terenkripsi di cookie httpOnly — tidak pernah terlihat oleh browser. Tanpa login, repo publik tetap bisa dibaca (60 request/jam per IP).</p>
         </section>
 
         <section class="set-group">

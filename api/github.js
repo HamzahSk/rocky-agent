@@ -1,6 +1,6 @@
 import { requestApi } from '../lib/http.js';
 import { readBody, sendJson, statusFromUpstream } from '../lib/server.js';
-import { readGithubSession } from '../lib/github-oauth.js';
+import { appConfig, getGithubSession, installUrlFor, listInstallationRepos } from '../lib/github-app.js';
 
 const ACTIONS = new Set(['repo', 'tree', 'file', 'search', 'repos']);
 const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
@@ -25,8 +25,10 @@ function encodeContentPath(path) {
 /**
  * Read-only GitHub proxy so the browser (and the agent) can browse repos
  * without CORS issues and without exposing the token to third parties.
- * Token priority: GitHub OAuth session cookie (api/github-auth.js) →
- * settings.token (legacy PAT) → GITHUB_TOKEN env.
+ * Auth: the GitHub App user session (encrypted httpOnly cookie set by
+ * api/github-auth.js, refreshed here when it expires). Optional server-side
+ * GITHUB_TOKEN env fallback for deployments without a GitHub App.
+ * Without either, public repositories are read anonymously.
  * Body: { settings: { token? }, action: repo|tree|file|search|repos, repo, path?, ref?, query? }
  */
 export default async function handler(req, res) {
@@ -41,33 +43,27 @@ export default async function handler(req, res) {
   const action = String(body.action || '');
   if (!ACTIONS.has(action)) return sendJson(res, 400, { error: 'Unknown GitHub action.' });
 
-  const oauth = readGithubSession(req);
-  const token = oauth?.token || String(settings.token || '') || process.env.GITHUB_TOKEN || '';
+  const config = appConfig();
+  const session = await getGithubSession(req, res, config);
+  // `settings.token` is accepted only for backward compatibility with old clients.
+  const token = session?.token || String(settings.token || '') || process.env.GITHUB_TOKEN || '';
   const headers = commonHeaders(token);
   const base = githubBase();
 
   if (action === 'repos') {
-    if (!token) return sendJson(res, 401, { error: 'Hubungkan akun GitHub dulu (Pengaturan → Connector).' });
+    if (!session) return sendJson(res, 401, { error: 'Hubungkan GitHub App dulu (Pengaturan → Connector).' });
     try {
-      const result = await requestApi({
-        url: `${base}/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member`,
-        method: 'GET', api: 'custom', headers, timeout: 20000, stream: false,
-      });
-      const repos = (Array.isArray(result.data) ? result.data : []).map((item) => ({
-        full_name: item.full_name,
-        private: Boolean(item.private),
-        default_branch: item.default_branch || 'main',
-      }));
-      return sendJson(res, 200, { data: { repos } });
+      const data = await listInstallationRepos(config, session.token);
+      return sendJson(res, 200, { data: { ...data, installUrl: installUrlFor(config) || null } });
     } catch (error) {
-      return sendJson(res, statusFromUpstream(error.message), { error: error.message });
+      return sendJson(res, error.status || 502, { error: error.message });
     }
   }
 
   const repo = String(body.repo || '').trim();
   if (!REPO_RE.test(repo)) return sendJson(res, 400, { error: 'repo must look like owner/name.' });
   if (action === 'search' && !token) {
-    return sendJson(res, 401, { error: 'GitHub code search requires a signed-in GitHub account. Connect it in Settings → Connector.' });
+    return sendJson(res, 401, { error: 'GitHub code search requires a connected GitHub account. Connect the GitHub App in Settings → Connector.' });
   }
 
   let url;
