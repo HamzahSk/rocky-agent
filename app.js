@@ -203,6 +203,8 @@ let currentFilePath = null; // null = new file modal
 let fileSource = 'local'; // 'local' | 'gh'
 let ghFileMeta = null;
 let feedNodes = [];
+// GitHub OAuth session as reported by /api/github-auth (the token itself never reaches the browser).
+let ghAuth = { configured: false, connected: false, login: null, avatar: null };
 
 // One history per mode: tool messages never leak into plain chat requests.
 if (Array.isArray(histories)) histories = { agent: histories, chat: [] };
@@ -239,7 +241,11 @@ function scrollBottom(force = false) {
   if (should) streamEl.scrollTop = streamEl.scrollHeight;
 }
 
+let lastStatus = '';
 function setStatus(text, state = 'idle') {
+  const key = `${state}|${text}`;
+  if (key === lastStatus) return; // called on every stream delta — skip no-op DOM writes
+  lastStatus = key;
   $('statusText').textContent = text;
   $('statusPill').dataset.state = state;
 }
@@ -267,8 +273,9 @@ function applyChrome() {
   const ghOn = Boolean(settings.github?.on);
   $('ghLoadBtn').disabled = !ghOn;
   $('ghEmpty').textContent = ghOn
-    ? (settings.github.repo ? 'Tekan ⟳ untuk memuat file repo.' : 'Atur repo default di Pengaturan → Connector.')
+    ? (ghAuth.connected || settings.github.repo ? 'Pilih / ketik owner/repo lalu tekan ⟳.' : 'Login dengan GitHub, atau ketik owner/repo publik lalu tekan ⟳.')
     : 'Connector GitHub belum aktif — aktifkan di Pengaturan.';
+  renderGithubAuth();
   if (settings.github.repo && !$('ghRepo').value) $('ghRepo').value = settings.github.repo;
   if (settings.github.ref && !$('ghRef').value) $('ghRef').value = settings.github.ref;
 }
@@ -374,7 +381,17 @@ function renderActivity(node, item) {
 }
 
 function renderThinking(node, item) {
-  node.className = 'msg thinking';
+  // Fast path while streaming: only the text and state change.
+  if (item._pre && node.firstChild) {
+    item._pre.textContent = item.text || '';
+    const state = item.streaming ? 'run' : 'done';
+    if (node.dataset.state !== state) {
+      node.dataset.state = state;
+      item._stateEl.textContent = item.streaming ? 'live' : 'selesai';
+    }
+    return;
+  }
+  node.className = `msg thinking${item._enter ? ' enter' : ''}`;
   node.dataset.state = item.streaming ? 'run' : 'done';
   node.replaceChildren();
   const row = document.createElement('button');
@@ -396,21 +413,48 @@ function renderThinking(node, item) {
   pre.textContent = item.text || '';
   out.append(pre);
   node.append(row, out);
+  item._pre = pre;
+  item._stateEl = state;
   if (item.streaming) node.classList.add('open');
 }
 
-/** Coalesce rapid stream deltas into one DOM update per animation frame. */
+/**
+ * Coalesce rapid stream deltas into one DOM update per animation frame, and
+ * throttle further for long messages (re-parsing a large markdown body every
+ * frame is what made long replies feel sluggish).
+ */
 const pendingRenders = new Set();
 let renderFrame = null;
+let renderTimer = null;
+function renderInterval(item) {
+  const length = item.text?.length || 0;
+  if (length > 12000) return 220;
+  if (length > 5000) return 120;
+  if (length > 1500) return 60;
+  return 0;
+}
+function flushRenders() {
+  renderFrame = null;
+  renderTimer = null;
+  const now = performance.now();
+  let wait = Infinity;
+  for (const entry of [...pendingRenders]) {
+    const due = (entry._lastRender || 0) + renderInterval(entry);
+    if (due <= now) {
+      pendingRenders.delete(entry);
+      entry._lastRender = now;
+      renderItem(entry);
+    } else {
+      wait = Math.min(wait, due - now);
+    }
+  }
+  scrollBottom();
+  if (pendingRenders.size) renderTimer = setTimeout(() => { renderFrame = requestAnimationFrame(flushRenders); }, wait);
+}
 function scheduleRender(item) {
   pendingRenders.add(item);
-  if (renderFrame !== null) return;
-  renderFrame = requestAnimationFrame(() => {
-    renderFrame = null;
-    const items = [...pendingRenders];
-    pendingRenders.clear();
-    for (const entry of items) updateItem(entry);
-  });
+  if (renderFrame !== null || renderTimer !== null) return;
+  renderFrame = requestAnimationFrame(flushRenders);
 }
 
 function renderItem(item) {
@@ -419,7 +463,13 @@ function renderItem(item) {
   if (item.kind === 'approval') return renderApproval(node, item);
   if (item.kind === 'activity') return renderActivity(node, item);
   if (item.kind === 'thinking') return renderThinking(node, item);
-  node.className = `msg ${item.kind}`;
+  if (item.kind === 'assistant' && item._body) {
+    // Fast path: keep the bubble, swap only the rendered body.
+    item._body.innerHTML = renderMarkdown(item.text);
+    item._body.classList.toggle('caret', Boolean(item.streaming));
+    return;
+  }
+  node.className = `msg ${item.kind}${item._enter ? ' enter' : ''}`;
   node.replaceChildren();
   if (item.kind === 'user') {
     node.append(labelEl('ANDA'), bodyEl(item.text, { plain: true }));
@@ -428,6 +478,7 @@ function renderItem(item) {
     const body = bodyEl(renderMarkdown(item.text), { markdown: true });
     if (item.streaming) body.classList.add('caret');
     node.append(body);
+    item._body = body;
   } else {
     node.append(bodyEl(item.text, { plain: true }));
   }
@@ -436,6 +487,7 @@ function renderItem(item) {
 function appendItem(item) {
   const node = document.createElement('div');
   item._node = node;
+  item._enter = true;
   feed.push(item);
   feedNodes.push(node);
   messagesEl.append(node);
@@ -446,6 +498,8 @@ function appendItem(item) {
 }
 
 function updateItem(item) {
+  pendingRenders.delete(item);
+  item._lastRender = performance.now();
   renderItem(item);
   scrollBottom();
 }
@@ -455,12 +509,13 @@ function removeItem(item) {
   if (index >= 0) feed.splice(index, 1);
   const nodeIndex = feedNodes.indexOf(item._node);
   if (nodeIndex >= 0) feedNodes.splice(nodeIndex, 1);
+  pendingRenders.delete(item);
   item._node?.remove();
 }
 
 function restoreFeed() {
-  messagesEl.replaceChildren();
   feedNodes = [];
+  const fragment = document.createDocumentFragment();
   for (const item of feed) {
     if (item.kind === 'approval' && item.state === 'pending') {
       item.state = 'denied';
@@ -470,10 +525,12 @@ function restoreFeed() {
     const node = document.createElement('div');
     item._node = node;
     feedNodes.push(node);
-    messagesEl.append(node);
+    fragment.append(node);
     renderItem(item);
   }
+  messagesEl.replaceChildren(fragment);
   heroEl.hidden = feed.length > 0;
+  streamEl.scrollTop = streamEl.scrollHeight;
 }
 
 function persistFeed() {
@@ -651,11 +708,129 @@ async function githubApi(action, params = {}) {
   const res = await fetch('/api/github', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ settings: { token: settings.github?.token || undefined }, action, ...params }),
+    // With an OAuth session the server reads the token from its httpOnly cookie.
+    body: JSON.stringify({ settings: { token: ghAuth.connected ? undefined : (settings.github?.token || undefined) }, action, ...params }),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
   return json.data;
+}
+
+/* ---- GitHub OAuth (no personal access token needed) ---- */
+function safeAvatar(url) {
+  return /^https:\/\/avatars\.githubusercontent\.com\//.test(String(url || '')) ? url : '';
+}
+
+function renderGithubAuth() {
+  const connected = Boolean(ghAuth.connected);
+  const avatar = safeAvatar(ghAuth.avatar);
+  // Sidebar
+  $('ghAccount').hidden = !connected;
+  if (connected) {
+    $('ghLogin').textContent = ghAuth.login || 'github';
+    if (avatar && $('ghAvatar').getAttribute('src') !== avatar) $('ghAvatar').src = avatar;
+    $('ghAvatar').hidden = !avatar;
+  }
+  $('ghConnectSideBtn').hidden = connected || !ghAuth.configured;
+  // Settings card
+  const card = $('ghCard');
+  card.dataset.state = connected ? 'connected' : 'off';
+  $('ghCardAvatar').hidden = !(connected && avatar);
+  if (connected && avatar && $('ghCardAvatar').getAttribute('src') !== avatar) $('ghCardAvatar').src = avatar;
+  $('ghCardTitle').textContent = connected ? `Terhubung sebagai @${ghAuth.login || 'github'}` : 'Akun GitHub belum terhubung';
+  $('ghCardSub').textContent = connected
+    ? 'Repo privat, rate limit 5.000/jam, dan code search aktif.'
+    : ghAuth.configured
+      ? 'Login lewat GitHub OAuth — tanpa membuat token manual.'
+      : 'OAuth belum diatur di server: set GITHUB_CLIENT_ID & GITHUB_CLIENT_SECRET (lihat README).';
+  $('ghConnectBtn').hidden = connected;
+  $('ghConnectBtn').disabled = !ghAuth.configured;
+  $('ghDisconnectBtn').hidden = !connected;
+  // The PAT fallback only matters when OAuth is unavailable.
+  $('ghAdvanced').hidden = connected;
+}
+
+async function refreshGithubAuth() {
+  try {
+    const res = await fetch('/api/github-auth?action=status', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    ghAuth = {
+      configured: Boolean(data.configured),
+      connected: Boolean(data.connected),
+      login: data.login || null,
+      avatar: data.avatar || null,
+    };
+  } catch {
+    ghAuth = { configured: false, connected: false, login: null, avatar: null };
+  }
+  renderGithubAuth();
+  applyChrome();
+  if (ghAuth.connected && settings.github?.on) loadGithubRepoOptions();
+}
+
+function startGithubLogin() {
+  if (busy) { toast('Tunggu request selesai atau tekan Berhenti dulu.', 'error'); return; }
+  if (!ghAuth.configured) { toast('OAuth GitHub belum dikonfigurasi di server.', 'error'); return; }
+  // Keep whatever is in the settings form, and switch the connector on.
+  if (!$('settingsModal').hidden) {
+    try { settings = collectSettingsForm(); } catch { /* invalid draft — keep stored settings */ }
+  }
+  settings.github = { ...settings.github, on: true };
+  save(STORAGE.settings, settings);
+  persistAll();
+  window.location.assign('/api/github-auth?action=login');
+}
+
+async function disconnectGithub() {
+  try {
+    await fetch('/api/github-auth?action=logout', { method: 'POST' });
+  } catch { /* cookie may already be gone */ }
+  ghTreeCache.clear();
+  $('ghRepoList').replaceChildren();
+  ghAuth = { ...ghAuth, connected: false, login: null, avatar: null };
+  renderGithubAuth();
+  applyChrome();
+  toast('Akun GitHub diputuskan.');
+}
+
+let ghReposLoaded = false;
+async function loadGithubRepoOptions() {
+  if (ghReposLoaded) return;
+  ghReposLoaded = true;
+  try {
+    const data = await githubApi('repos');
+    const list = $('ghRepoList');
+    const fragment = document.createDocumentFragment();
+    for (const repo of data.repos || []) {
+      const option = document.createElement('option');
+      option.value = repo.full_name;
+      if (repo.private) option.label = `${repo.full_name} · privat`;
+      fragment.append(option);
+    }
+    list.replaceChildren(fragment);
+  } catch {
+    ghReposLoaded = false;
+  }
+}
+
+/** Handle `?github=connected|error` after the OAuth redirect back to /app. */
+function handleOAuthReturn() {
+  const params = new URLSearchParams(window.location.search);
+  const status = params.get('github');
+  if (!status) return;
+  if (status === 'connected') {
+    settings.github = { ...settings.github, on: true };
+    save(STORAGE.settings, settings);
+    setTimeout(() => toast('Akun GitHub terhubung ✓'), 50);
+  } else {
+    const reason = params.get('reason') || 'tidak diketahui';
+    setTimeout(() => toast(`Login GitHub gagal: ${reason}`, 'error'), 50);
+  }
+  params.delete('github');
+  params.delete('reason');
+  const rest = params.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`);
 }
 
 const ghTreeCache = new Map();
@@ -936,8 +1111,7 @@ function fileExt(path) {
 }
 
 function renderFiles() {
-  const list = $('fileList');
-  list.replaceChildren();
+  const list = document.createDocumentFragment();
   const paths = Object.keys(workspace).sort((a, b) => a.localeCompare(b));
   for (const path of paths) {
     const li = document.createElement('li');
@@ -956,6 +1130,7 @@ function renderFiles() {
     li.append(button);
     list.append(li);
   }
+  $('fileList').replaceChildren(list);
   $('fileEmpty').hidden = paths.length > 0;
 }
 
@@ -1220,6 +1395,7 @@ function saveSettingsFromForm() {
   settings = next;
   save(STORAGE.settings, settings);
   ghTreeCache.clear();
+  if (ghAuth.connected && settings.github.on) loadGithubRepoOptions();
   $('ghRepo').value = settings.github.repo || '';
   $('ghRef').value = settings.github.ref || '';
   applyChrome();
@@ -1376,6 +1552,9 @@ function wire() {
   $('fileDeleteBtn').addEventListener('click', () => confirmAction($('fileDeleteBtn'), 'Hapus permanen?', deleteFile));
 
   $('ghLoadBtn').addEventListener('click', loadGithubRepo);
+  $('ghConnectBtn').addEventListener('click', startGithubLogin);
+  $('ghConnectSideBtn').addEventListener('click', startGithubLogin);
+  $('ghDisconnectBtn').addEventListener('click', () => confirmAction($('ghDisconnectBtn'), 'Yakin?', disconnectGithub));
   for (const id of ['ghRepo', 'ghRef']) {
     $(id).addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
@@ -1436,8 +1615,7 @@ async function loadGithubRepo() {
 }
 
 function renderGithubList(repo, ref, tree) {
-  const list = $('ghList');
-  list.replaceChildren();
+  const list = document.createDocumentFragment();
   const blobs = tree.entries
     .filter((entry) => entry.type === 'blob')
     .sort((a, b) => a.path.localeCompare(b.path))
@@ -1458,6 +1636,7 @@ function renderGithubList(repo, ref, tree) {
     li.append(button);
     list.append(li);
   }
+  $('ghList').replaceChildren(list);
   $('ghEmpty').hidden = blobs.length > 0;
   $('ghEmpty').textContent = blobs.length
     ? (tree.truncated ? 'Tree dipotong GitHub — sebagian file tidak terdaftar.' : '')
@@ -1467,6 +1646,7 @@ function renderGithubList(repo, ref, tree) {
 
 /* ---------------- init ---------------- */
 function init() {
+  handleOAuthReturn();
   wire();
   applyChrome();
   updateSessionTitle();
@@ -1481,6 +1661,7 @@ function init() {
   }
   // Issue/refresh the httpOnly session cookie (identity for the functions).
   fetch('/api/session', { method: 'POST' }).catch(() => {});
+  refreshGithubAuth();
   if (!storedSettings) {
     setTimeout(() => {
       openSettings();
