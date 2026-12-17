@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#05060f">
+  <meta name="description" content="RockyAI — workspace AI agent futuristik. Chat dan coding agent dengan pengaturan provider, bisa di-hosting di Vercel.">
+  <meta property="og:title" content="RockyAI · AI Agent Workspace">
+  <meta property="og:description" content="Jalankan AI agent dari browser: virtual workspace, persetujuan edit, dan pengaturan provider lengkap.">
+  <meta property="og:type" content="website">
+  <title>RockyAI · AI Agent Workspace</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2338e1ff'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23070a16'/%3E%3Cpath d='M32 12 50 32 32 52 14 32Z' fill='none' stroke='url(%23g)' stroke-width='5' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='32' r='5' fill='url(%23g)'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="bg" aria-hidden="true">
+    <div class="bg-glow bg-glow--cyan"></div>
+    <div class="bg-glow bg-glow--violet"></div>
+    <div class="bg-grid"></div>
+  </div>
+
+  <div class="app">
+    <div class="scrim" id="scrim" hidden></div>
+
+    <aside class="sidebar" id="sidebar">
+      <header class="brand">
+        <span class="logo" aria-hidden="true">◈</span>
+        <span class="brand-name">ROCKY<em>AI</em></span>
+        <button class="icon-btn sidebar-close" id="sidebarClose" aria-label="Tutup menu">✕</button>
+      </header>
+
+      <button class="btn primary block" id="newChatBtn"><span aria-hidden="true">＋</span> Sesi baru</button>
+
+      <div class="mode-switch" role="tablist" aria-label="Mode">
+        <button type="button" role="tab" data-mode="agent" id="modeAgentBtn" class="active" aria-selected="true">⚙ Agent</button>
+        <button type="button" role="tab" data-mode="chat" id="modeChatBtn" aria-selected="false">✦ Chat</button>
+      </div>
+
+      <section class="panel files-panel" aria-label="Workspace">
+        <div class="panel-head">
+          <span class="panel-title">Workspace</span>
+          <button class="icon-btn tiny" id="addFileBtn" title="File baru" aria-label="File baru">＋</button>
+        </div>
+        <ul class="file-list" id="fileList"></ul>
+        <p class="panel-empty" id="fileEmpty">Belum ada file. Minta agent membuat satu, atau tekan ＋.</p>
+      </section>
+
+      <footer class="side-foot">
+        <div class="provider-chip" id="providerChip" title="Provider aktif">belum terhubung</div>
+        <button class="btn ghost block" id="settingsBtn"><span aria-hidden="true">⚙</span> Pengaturan</button>
+      </footer>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menuBtn" aria-label="Buka menu">☰</button>
+        <div class="top-title">
+          <h2 id="sessionTitle">Sesi baru</h2>
+          <p class="model-line" id="modelLine">konfigurasi provider di Pengaturan</p>
+        </div>
+        <div class="top-actions">
+          <span class="status-pill" id="statusPill" data-state="idle"><i class="dot" aria-hidden="true"></i><span id="statusText">siap</span></span>
+          <button class="icon-btn" id="clearBtn" title="Bersihkan percakapan" aria-label="Bersihkan percakapan">🗑</button>
+        </div>
+      </header>
+
+      <div class="stream" id="stream">
+        <div class="stream-inner">
+          <section class="hero" id="hero">
+            <p class="eyebrow">✦ &nbsp;AI AGENT WORKSPACE</p>
+            <h1>Ide besar dimulai<br><span class="grad-text">dari satu perintah.</span></h1>
+            <p class="hero-sub">Deskripsikan tugasnya — agent akan membaca workspace, menyusun langkah, dan menulis file. Setiap perubahan menunggu persetujuan Anda.</p>
+            <div class="cards" id="suggestions">
+              <button type="button" class="card" data-prompt="Buat REST API sederhana dengan Node.js: endpoint /health dan /users, lengkap dengan validasi input.">⌘ &nbsp;Scaffold REST API</button>
+              <button type="button" class="card" data-prompt="Tulis fungsi debounce dan throttle beserta contoh pemakaian dan penjelasan singkat.">✧ &nbsp;Tulis utilitas JS</button>
+              <button type="button" class="card" data-prompt="Susun rencana belajar Rust30 hari untuk pemula, simpan sebagai file markdown.">◈ &nbsp;Rencana belajar</button>
+              <button type="button" class="card" data-prompt="Jelaskan konsep event loop di Node.js satu paragraf dengan analogi sederhana.">✦ &nbsp;Jelaskan konsep</button>
+            </div>
+          </section>
+          <div class="messages" id="messages" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <form class="composer" id="composer" autocomplete="off">
+          <textarea id="prompt" rows="1" placeholder="Tulis perintah untuk RockyAI…" aria-label="Pesan"></textarea>
+          <div class="composer-bar">
+            <span class="hint" id="composerHint">Enter kirim · Shift+Enter baris baru</span>
+            <div class="composer-actions">
+              <button type="button" class="btn danger" id="stopBtn" hidden>■ Berhenti</button>
+              <button type="submit" class="btn primary" id="sendBtn">Kirim ↗</button>
+            </div>
+          </div>
+        </form>
+        <p class="disclaimer">RockyAI dapat membuat kesalahan. Periksa kembali file yang dihasilkan sebelum dipakai.</p>
+      </div>
+    </main>
+  </div>
+
+  <!-- Pengaturan -->
+  <div class="modal-root" id="settingsModal" hidden>
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <header class="modal-head">
+        <div>
+          <p class="eyebrow">◈ KONFIGURASI</p>
+          <h3 id="settingsTitle">Pengaturan</h3>
+        </div>
+        <button class="icon-btn" id="closeSettingsBtn" aria-label="Tutup">✕</button>
+      </header>
+      <div class="modal-body">
+        <section class="set-group">
+          <h4>Provider &amp; model</h4>
+          <div class="grid2">
+            <label class="field"><span>Provider</span>
+              <select id="setPreset"></select>
+            </label>
+            <label class="field"><span>API style</span>
+              <select id="setApi">
+                <option value="chat-completions">chat-completions</option>
+                <option value="responses">responses</option>
+                <option value="completions">completions (legacy)</option>
+              </select>
+            </label>
+          </div>
+          <label class="field"><span>Endpoint</span>
+            <input id="setEndpoint" type="url" spellcheck="false" placeholder="https://api.openai.com/v1">
+          </label>
+          <div class="grid2">
+            <label class="field"><span>Model</span>
+              <input id="setModel" list="modelList" spellcheck="false" placeholder="gpt-4o-mini">
+              <datalist id="modelList"></datalist>
+            </label>
+            <div class="field field-btn"><span>&nbsp;</span>
+              <button type="button" class="btn ghost" id="fetchModelsBtn">Ambil daftar model</button>
+            </div>
+          </div>
+          <label class="field"><span>API key <small class="muted">— disimpan di browser ini saja, tidak pernah ditulis ke server</small></span>
+            <div class="input-wrap">
+              <input id="setKey" type="password" spellcheck="false" placeholder="sk-…" autocomplete="off">
+              <button type="button" class="eye" id="toggleKeyBtn" aria-label="Tampilkan key">Tampil</button>
+            </div>
+          </label>
+          <label class="field"><span>Access token <small class="muted">— hanya bila deploy memakai ROCKYAI_WEB_TOKEN</small></span>
+            <input id="setToken" type="password" spellcheck="false" placeholder="token (opsional)" autocomplete="off">
+          </label>
+        </section>
+
+        <section class="set-group">
+          <h4>Generasi</h4>
+          <div class="grid2 grid4">
+            <label class="field"><span>Temperature</span><input id="setTemperature" type="number" min="0" max="2" step="0.1" placeholder="auto"></label>
+            <label class="field"><span>Max tokens</span><input id="setMaxTokens" type="number" min="1" step="1" placeholder="auto"></label>
+            <label class="field"><span>Timeout (ms)</span><input id="setTimeoutMs" type="number" min="1000" max="300000" step="1000"></label>
+            <label class="field"><span>Putaran agent</span><input id="setMaxTurns" type="number" min="1" max="30" step="1"></label>
+          </div>
+        </section>
+
+        <section class="set-group">
+          <h4>Agent</h4>
+          <div class="grid2">
+            <label class="field"><span>Persetujuan edit/file</span>
+              <select id="setApproval">
+                <option value="ask">Tanya dulu (aman)</option>
+                <option value="auto">Setujui otomatis</option>
+              </select>
+            </label>
+            <div class="field field-note"><span>Status</span><p class="note" id="approvalNote">Tiap write_file / edit_file akan diminta konfirmasi di chat.</p></div>
+          </div>
+          <label class="field"><span>Instruksi khusus (system prompt tambahan)</span>
+            <textarea id="setSystem" rows="3" placeholder="Contoh: Selalu jawab ringkas dalam Bahasa Indonesia."></textarea>
+          </label>
+          <label class="field"><span>Header tambahan <small class="muted">— satu "Nama: nilai" per baris (mis. HTTP-Referer untuk OpenRouter)</small></span>
+            <textarea id="setHeaders" rows="2" spellcheck="false" placeholder="HTTP-Referer: https://example.com"></textarea>
+          </label>
+        </section>
+
+        <section class="set-group">
+          <h4>Data lokal</h4>
+          <div class="btn-row">
+            <button type="button" class="btn ghost" id="resetConversationBtn">Bersihkan percakapan</button>
+            <button type="button" class="btn ghost" id="resetWorkspaceBtn">Kosongkan workspace</button>
+            <button type="button" class="btn ghost danger-ghost" id="resetSettingsBtn">Reset pengaturan</button>
+          </div>
+          <p class="note">Percakapan, file workspace, dan pengaturan disimpan di localStorage browser ini. Data tidak dikirim ke server selain permintaan model yang sedang berjalan.</p>
+        </section>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn ghost" id="cancelSettingsBtn">Batal</button>
+        <button type="button" class="btn primary" id="saveSettingsBtn">Simpan pengaturan</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Penampil file -->
+  <div class="modal-root" id="fileModal" hidden>
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-card modal-card--file" role="dialog" aria-modal="true" aria-labelledby="fileTitle">
+      <header class="modal-head">
+        <div>
+          <p class="eyebrow">◈ WORKSPACE</p>
+          <h3 id="fileTitle">File</h3>
+        </div>
+        <button class="icon-btn" id="fileCloseBtn" aria-label="Tutup">✕</button>
+      </header>
+      <div class="modal-body">
+        <label class="field" id="filePathField" hidden><span>Path file</span>
+          <input id="filePath" spellcheck="false" placeholder="src/hello.js">
+        </label>
+        <div class="editor-meta"><span id="fileMeta">0 baris · 0 B</span><span class="muted" id="fileState"></span></div>
+        <textarea id="fileEditor" class="editor" spellcheck="false" placeholder="Isi file…"></textarea>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn ghost danger-ghost" id="fileDeleteBtn" hidden>Hapus</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" id="fileDownloadBtn" hidden>Unduh</button>
+        <button type="button" class="btn ghost" id="fileCancelBtn">Tutup</button>
+        <button type="button" class="btn primary" id="fileSaveBtn">Simpan</button>
+      </footer>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
