@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractDelta, extractText, makePayload, resolveEndpoint } from '../lib/protocol.js';
+import { extractDelta, extractStreamEvent, extractText, makePayload, resolveEndpoint } from '../lib/protocol.js';
 
 test('resolveEndpoint builds standard endpoint routes', () => {
   assert.equal(resolveEndpoint('https://api.example/v1', 'chat-completions'), 'https://api.example/v1/chat/completions');
@@ -47,4 +47,25 @@ test('extractDelta recognizes Chat Completions and Responses SSE payloads', () =
   assert.equal(extractDelta('{"choices":[{"delta":{"content":"hi"}}]}'), 'hi');
   assert.equal(extractDelta('{"type":"response.output_text.delta","delta":"there"}', 'responses'), 'there');
   assert.equal(extractDelta('[DONE]'), '');
+});
+
+test('extractStreamEvent parses text, reasoning, tool-call fragments and completed payloads', () => {
+  assert.deepEqual(extractStreamEvent('{"choices":[{"delta":{"content":"hi"}}]}'), { text: 'hi' });
+  assert.deepEqual(extractStreamEvent('{"choices":[{"delta":{"reasoning_content":"hmm…"}}]}'), { reasoning: 'hmm…' });
+  const chatTools = extractStreamEvent('{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{\\"p"}}]}}]}');
+  assert.deepEqual(chatTools.tool_calls, [{ index: 0, id: 'c1', name: 'read_file', arguments: '{"p' }]);
+
+  assert.deepEqual(extractStreamEvent('{"type":"response.output_text.delta","delta":"yo"}'), { text: 'yo' });
+  assert.deepEqual(extractStreamEvent('{"type":"response.reasoning_summary_text.delta","delta":"deep"}'), { reasoning: 'deep' });
+  const added = extractStreamEvent('{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"fc1","name":"list_files"}}');
+  assert.equal(added.tool_calls[0].id, 'fc1');
+  assert.equal(added.tool_calls[0].name, 'list_files');
+  const args = extractStreamEvent('{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}');
+  assert.deepEqual(args.tool_calls, [{ index: 0, arguments: '{}' }]);
+  const completed = extractStreamEvent('{"type":"response.completed","response":{"output":[]}}');
+  assert.deepEqual(completed.completed, { output: [] });
+
+  assert.deepEqual(extractStreamEvent('[DONE]'), {});
+  assert.deepEqual(extractStreamEvent('not json'), {});
+  assert.throws(() => extractStreamEvent('{"error":{"message":"boom"}}'), /boom/);
 });

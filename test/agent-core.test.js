@@ -177,3 +177,60 @@ test('runAgentLoop honors shouldStop between turns', async () => {
     /STOPPED/,
   );
 });
+
+test('github tools join the tool list only when the connector is enabled', () => {
+  const off = toolDefinitions('chat-completions');
+  assert.ok(!off.some((tool) => tool.function.name.startsWith('github_')));
+  const on = toolDefinitions('chat-completions', { github: { enabled: true, repo: 'acme/site' } });
+  assert.ok(on.some((tool) => tool.function.name === 'github_read_file'));
+  assert.ok(on.some((tool) => tool.function.name === 'github_list_files'));
+  const responses = toolDefinitions('responses', { github: { enabled: true } });
+  assert.ok(responses.some((tool) => tool.name === 'github_search'));
+});
+
+test('runAgentLoop routes github tools to the external executor and caps output', async () => {
+  const seenTools = [];
+  const responses = [
+    { choices: [{ message: { content: '', tool_calls: [{ id: 'c1', function: { name: 'github_list_files', arguments: '{"repo":"acme/site"}' } }] } }] },
+    { choices: [{ message: { content: 'done reading' } }] },
+  ];
+  let index = 0;
+  const history = [];
+  const finalText = await runAgentLoop({
+    task: 'baca repo',
+    history,
+    workspace: {},
+    settings: { api: 'chat-completions', github: { enabled: true, repo: 'acme/site' } },
+    callModel: async ({ tools }) => { seenTools.push(tools); return responses[index++]; },
+    executeGithub: async (name, args) => `${name}:${args.repo} ${'x'.repeat(25000)}`,
+  });
+  assert.equal(finalText, 'done reading');
+  assert.ok(seenTools[0].some((tool) => tool.function.name === 'github_list_files'));
+  const toolMessage = history.find((entry) => entry.role === 'tool');
+  assert.ok(toolMessage.content.length < 20000, 'tool output is capped');
+  assert.match(toolMessage.content, /output truncated/);
+  // workspace executor never ran for the github tool
+  assert.deepEqual(history.filter((entry) => entry.role === 'user').map((entry) => entry.content), ['baca repo']);
+});
+
+test('runAgentLoop forwards stream hooks into callModel', async () => {
+  const streamed = { text: [], reasoning: [] };
+  const responses = [{ choices: [{ message: { content: 'jawaban' } }] }];
+  let index = 0;
+  const finalText = await runAgentLoop({
+    task: 'tanya',
+    history: [],
+    workspace: {},
+    settings: { api: 'chat-completions' },
+    callModel: async ({ onText, onReasoning }) => {
+      onText?.('partial ');
+      onReasoning?.('berpikir dulu…');
+      return responses[index++];
+    },
+    onStreamText: (delta) => streamed.text.push(delta),
+    onStreamReasoning: (delta) => streamed.reasoning.push(delta),
+  });
+  assert.equal(finalText, 'jawaban');
+  assert.deepEqual(streamed.text, ['partial ']);
+  assert.deepEqual(streamed.reasoning, ['berpikir dulu…']);
+});

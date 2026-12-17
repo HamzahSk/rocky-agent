@@ -1,5 +1,12 @@
 {
   "version": 2,
+  "redirects": [
+    { "source": "/", "destination": "/app", "permanent": false }
+  ],
+  "rewrites": [
+    { "source": "/app", "destination": "/index.html" },
+    { "source": "/app/(.*)", "destination": "/$1" }
+  ],
   "functions": {
     "api/*.js": {
       "maxDuration": 60

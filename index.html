@@ -48,6 +48,20 @@
         <p class="panel-empty" id="fileEmpty">Belum ada file. Minta agent membuat satu, atau tekan ＋.</p>
       </section>
 
+      <section class="panel gh-panel" aria-label="GitHub">
+        <div class="panel-head">
+          <span class="panel-title">GitHub</span>
+          <button class="icon-btn tiny" id="ghLoadBtn" title="Muat repo" aria-label="Muat repo">⟳</button>
+        </div>
+        <div class="gh-row">
+          <input id="ghRepo" spellcheck="false" placeholder="owner/repo" aria-label="Repository GitHub">
+          <input id="ghRef" spellcheck="false" placeholder="ref" aria-label="Ref GitHub">
+        </div>
+        <ul class="file-list" id="ghList"></ul>
+        <p class="panel-empty" id="ghEmpty">Connector GitHub belum aktif — aktifkan di Pengaturan.</p>
+        <p class="gh-status" id="ghStatus"></p>
+      </section>
+
       <footer class="side-foot">
         <div class="provider-chip" id="providerChip" title="Provider aktif">belum terhubung</div>
         <button class="btn ghost block" id="settingsBtn"><span aria-hidden="true">⚙</span> Pengaturan</button>
@@ -179,6 +193,28 @@
         </section>
 
         <section class="set-group">
+          <h4>Connector</h4>
+          <label class="switch-row">
+            <span><strong>GitHub</strong><small class="muted"> — baca repo dari panel sidebar &amp; tool agent</small></span>
+            <input type="checkbox" id="setGithubOn" class="chk">
+          </label>
+          <label class="field"><span>GitHub token <small class="muted">— opsional; untuk rate limit lebih tinggi, repo privat, dan code search</small></span>
+            <div class="input-wrap">
+              <input id="setGithubToken" type="password" spellcheck="false" placeholder="ghp_…" autocomplete="off">
+            </div>
+          </label>
+          <div class="grid2">
+            <label class="field"><span>Repo default</span>
+              <input id="setGithubRepo" spellcheck="false" placeholder="owner/nama">
+            </label>
+            <label class="field"><span>Ref / branch <small class="muted">— kosongkan untuk default branch</small></span>
+              <input id="setGithubRef" spellcheck="false" placeholder="main">
+            </label>
+          </div>
+          <p class="note">Token diproses hanya oleh fungsi <code>/api/github</code> pada deploy Anda untuk meneruskan request ke api.github.com; tidak disimpan di server. Tanpa token, repo publik tetap bisa dibaca (rate limit 60 request/jam per IP).</p>
+        </section>
+
+        <section class="set-group">
           <h4>Data lokal</h4>
           <div class="btn-row">
             <button type="button" class="btn ghost" id="resetConversationBtn">Bersihkan percakapan</button>
@@ -215,6 +251,7 @@
       </div>
       <footer class="modal-foot">
         <button type="button" class="btn ghost danger-ghost" id="fileDeleteBtn" hidden>Hapus</button>
+        <button type="button" class="btn ghost" id="fileCopyBtn" hidden>Salin ke workspace</button>
         <span class="spacer"></span>
         <button type="button" class="btn ghost" id="fileDownloadBtn" hidden>Unduh</button>
         <button type="button" class="btn ghost" id="fileCancelBtn">Tutup</button>
