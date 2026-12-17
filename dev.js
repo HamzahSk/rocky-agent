@@ -89,19 +89,30 @@ async function handleApi(pathname, req, res) {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', 'http://localhost');
-    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+    // The app document lives at /app so session cookies (Path=/app) are never
+    // sent to /api/*. Mirrors the redirects/rewrites in vercel.json: `/` → /app
+    // and /app/* → /* (including /app/api/* → /api/*).
+    if (url.pathname === '/') {
+      res.writeHead(302, { Location: `/app${url.search}` });
+      res.end();
+      return;
+    }
+    let pathname = url.pathname;
+    if (pathname === '/app') pathname = '/';
+    else if (pathname.startsWith('/app/')) pathname = pathname.slice(4);
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
       if (req.method !== 'POST' && req.method !== 'GET') {
         res.writeHead(405).end('Method not allowed');
         return;
       }
-      await handleApi(url.pathname, req, res);
+      await handleApi(pathname, req, res);
       return;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405).end('Method not allowed');
       return;
     }
-    await serveStatic(url.pathname, res);
+    await serveStatic(pathname, res);
   } catch (error) {
     if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(`Internal error: ${error.message}`);

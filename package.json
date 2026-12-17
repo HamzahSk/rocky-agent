@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "node dev.js",
     "start": "node dev.js",
-    "test": "node --test --test-concurrency=1 test/agent-core.test.js test/api.test.js test/http.test.js test/protocol.test.js"
+    "test": "node --test --test-concurrency=1 test/agent-core.test.js test/api.test.js test/cookies.test.js test/http.test.js test/protocol.test.js test/stream.test.js"
   },
   "license": "MIT"
 }

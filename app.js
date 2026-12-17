@@ -1,5 +1,8 @@
 import { PROVIDER_PRESETS, presetById } from './lib/presets.js';
 import { byteLength, normalizePath, runAgentLoop } from './lib/agent-core.js';
+import { buildStreamData, createStreamAccumulator } from './lib/stream.js';
+import { SESSION_COOKIE_MAX_AGE, SESSION_COOKIE_PATH, SESSION_COOKIE_PREFIX, packSession, unpackSession } from './lib/cookies.js';
+import { extractText } from './lib/protocol.js';
 
 /* ---------------- helpers ---------------- */
 const $ = (id) => document.getElementById(id);
@@ -25,6 +28,7 @@ const DEFAULT_SETTINGS = {
   approval: 'ask',
   system: '',
   headers: '',
+  github: { on: false, token: '', repo: '', ref: '' },
 };
 
 function load(key, fallback) {
@@ -138,9 +142,54 @@ function confirmAction(button, runLabel, action) {
   }, 3000);
 }
 
+/* ---------------- session cookies ---------------- */
+function cookieJar() {
+  const jar = {};
+  for (const part of document.cookie.split('; ')) {
+    const eq = part.indexOf('=');
+    if (eq > 0) jar[part.slice(0, eq)] = part.slice(eq + 1);
+  }
+  return jar;
+}
+
+function clearSessionCookie(name) {
+  const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+  document.cookie = `${name}=; Path=${SESSION_COOKIE_PATH}; Max-Age=0; SameSite=Lax${secure}`;
+}
+
+function readSessionFromCookies() {
+  const jar = cookieJar();
+  const chunks = [];
+  for (let index = 0; index < 16; index += 1) {
+    const value = jar[`${SESSION_COOKIE_PREFIX}${index}`];
+    if (value) chunks.push(value);
+    else break;
+  }
+  return unpackSession(chunks);
+}
+
+function writeSessionCookies() {
+  const chunks = packSession({ mode, histories, feed });
+  for (let index = 0; index < 16; index += 1) clearSessionCookie(`${SESSION_COOKIE_PREFIX}${index}`);
+  const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+  chunks.forEach((value, index) => {
+    document.cookie = `${SESSION_COOKIE_PREFIX}${index}=${value}; Path=${SESSION_COOKIE_PATH}; Max-Age=${SESSION_COOKIE_MAX_AGE}; SameSite=Lax${secure}`;
+  });
+}
+
+let cookieTimer = null;
+function scheduleSessionCookie() {
+  clearTimeout(cookieTimer);
+  cookieTimer = setTimeout(() => {
+    try { writeSessionCookies(); } catch { /* quota or private mode — localStorage still holds the session */ }
+  }, 400);
+}
+
 /* ---------------- state ---------------- */
 const storedSettings = load(STORAGE.settings, null);
 let settings = { ...DEFAULT_SETTINGS, ...(storedSettings && typeof storedSettings === 'object' ? storedSettings : {}) };
+if (!settings.github || typeof settings.github !== 'object') settings.github = { ...DEFAULT_SETTINGS.github };
+else settings.github = { ...DEFAULT_SETTINGS.github, ...settings.github };
 let histories = load(STORAGE.history, { agent: [], chat: [] });
 let feed = load(STORAGE.feed, []);
 let workspace = load(STORAGE.workspace, {});
@@ -151,6 +200,8 @@ let runtimeAuto = false;
 let activeController = null;
 let pendingApproval = null;
 let currentFilePath = null; // null = new file modal
+let fileSource = 'local'; // 'local' | 'gh'
+let ghFileMeta = null;
 let feedNodes = [];
 
 // One history per mode: tool messages never leak into plain chat requests.
@@ -160,6 +211,18 @@ if (!Array.isArray(histories.agent)) histories.agent = [];
 if (!Array.isArray(histories.chat)) histories.chat = [];
 if (!Array.isArray(feed)) feed = [];
 if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) workspace = {};
+
+// Cookie session is the fallback when localStorage was cleared (or a new
+// browser profile reuses the same cookies): restore mode/history/feed.
+const hasStoredSession = localStorage.getItem(STORAGE.history) !== null || localStorage.getItem(STORAGE.feed) !== null;
+if (!hasStoredSession) {
+  const fromCookie = readSessionFromCookies();
+  if (fromCookie && (fromCookie.feed.length || fromCookie.histories.agent.length || fromCookie.histories.chat.length)) {
+    histories = fromCookie.histories;
+    feed = fromCookie.feed;
+    mode = fromCookie.mode;
+  }
+}
 
 /* ---------------- DOM ---------------- */
 const messagesEl = $('messages');
@@ -201,6 +264,13 @@ function applyChrome() {
   $('modeChatBtn').classList.toggle('active', mode === 'chat');
   $('modeAgentBtn').setAttribute('aria-selected', String(mode === 'agent'));
   $('modeChatBtn').setAttribute('aria-selected', String(mode === 'chat'));
+  const ghOn = Boolean(settings.github?.on);
+  $('ghLoadBtn').disabled = !ghOn;
+  $('ghEmpty').textContent = ghOn
+    ? (settings.github.repo ? 'Tekan ⟳ untuk memuat file repo.' : 'Atur repo default di Pengaturan → Connector.')
+    : 'Connector GitHub belum aktif — aktifkan di Pengaturan.';
+  if (settings.github.repo && !$('ghRepo').value) $('ghRepo').value = settings.github.repo;
+  if (settings.github.ref && !$('ghRef').value) $('ghRef').value = settings.github.ref;
 }
 
 function updateSessionTitle() {
@@ -303,11 +373,52 @@ function renderActivity(node, item) {
   }
 }
 
+function renderThinking(node, item) {
+  node.className = 'msg thinking';
+  node.dataset.state = item.streaming ? 'run' : 'done';
+  node.replaceChildren();
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'activity-row';
+  const icon = document.createElement('span');
+  icon.className = 'activity-icon';
+  icon.textContent = '🧠';
+  const code = document.createElement('code');
+  code.textContent = 'model sedang berpikir…';
+  const state = document.createElement('span');
+  state.className = 'activity-state';
+  state.textContent = item.streaming ? 'live' : 'selesai';
+  row.append(icon, code, state);
+  row.onclick = () => node.classList.toggle('open');
+  const out = document.createElement('div');
+  out.className = 'activity-out';
+  const pre = document.createElement('pre');
+  pre.textContent = item.text || '';
+  out.append(pre);
+  node.append(row, out);
+  if (item.streaming) node.classList.add('open');
+}
+
+/** Coalesce rapid stream deltas into one DOM update per animation frame. */
+const pendingRenders = new Set();
+let renderFrame = null;
+function scheduleRender(item) {
+  pendingRenders.add(item);
+  if (renderFrame !== null) return;
+  renderFrame = requestAnimationFrame(() => {
+    renderFrame = null;
+    const items = [...pendingRenders];
+    pendingRenders.clear();
+    for (const entry of items) updateItem(entry);
+  });
+}
+
 function renderItem(item) {
   const node = item._node;
   if (!node) return;
   if (item.kind === 'approval') return renderApproval(node, item);
   if (item.kind === 'activity') return renderActivity(node, item);
+  if (item.kind === 'thinking') return renderThinking(node, item);
   node.className = `msg ${item.kind}`;
   node.replaceChildren();
   if (item.kind === 'user') {
@@ -337,6 +448,14 @@ function appendItem(item) {
 function updateItem(item) {
   renderItem(item);
   scrollBottom();
+}
+
+function removeItem(item) {
+  const index = feed.indexOf(item);
+  if (index >= 0) feed.splice(index, 1);
+  const nodeIndex = feedNodes.indexOf(item._node);
+  if (nodeIndex >= 0) feedNodes.splice(nodeIndex, 1);
+  item._node?.remove();
 }
 
 function restoreFeed() {
@@ -375,6 +494,7 @@ function persistAll() {
   persistFeed();
   save(STORAGE.workspace, workspace);
   save(STORAGE.mode, mode);
+  scheduleSessionCookie();
 }
 
 /* ---------------- approval ---------------- */
@@ -460,16 +580,133 @@ async function readError(res) {
   }
 }
 
-async function callChatOnce({ messages, tools }) {
-  const res = await fetch('/api/chat', {
+/**
+ * Stream one model call through /api/chat. Never throws: errors come back on
+ * `.error`, client aborts on `.aborted`, deltas are reported via onText /
+ * onReasoning as they arrive (real-time assistant text + model thinking).
+ * Returns the accumulator state: { text, reasoning, toolCalls, completed }.
+ */
+async function streamCompletion({ messages, tools, onText, onReasoning }) {
+  const accumulator = createStreamAccumulator(settings.api);
+  const controller = activeController || (activeController = new AbortController());
+  let res;
+  try {
+    res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: payloadSettings(), messages: trimMessages(messages), tools, stream: true }),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    return { ...accumulator.state, aborted: error.name === 'AbortError', error: error.name === 'AbortError' ? null : error.message };
+  }
+  if (!res.ok || !res.body) {
+    return { ...accumulator.state, error: await readError(res) };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let done = false;
+  try {
+    while (!done) {
+      const { value, done: readerDone } = await reader.read();
+      if (readerDone) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        for (const line of frame.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') { done = true; break; }
+          let event;
+          try { event = JSON.parse(payload); } catch { continue; }
+          if (event.error) return { ...accumulator.state, error: event.error };
+          const pushed = accumulator.push(event);
+          if (pushed?.kind === 'text') onText?.(pushed.value);
+          else if (pushed?.kind === 'reasoning') onReasoning?.(pushed.value);
+        }
+      }
+    }
+  } catch (error) {
+    if (error.name === 'AbortError') return { ...accumulator.state, aborted: true };
+    return { ...accumulator.state, error: error.message };
+  }
+  return { ...accumulator.state, error: null };
+}
+
+/* ---------------- GitHub connector ---------------- */
+function githubSettings() {
+  const github = settings.github || {};
+  if (!github.on) return undefined;
+  return {
+    enabled: true,
+    repo: String(github.repo || '').trim() || undefined,
+    ref: String(github.ref || '').trim() || undefined,
+  };
+}
+
+async function githubApi(action, params = {}) {
+  const res = await fetch('/api/github', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ settings: payloadSettings(), messages: trimMessages(messages), tools, stream: false }),
-    signal: activeController?.signal,
+    body: JSON.stringify({ settings: { token: settings.github?.token || undefined }, action, ...params }),
   });
-  if (!res.ok) throw new Error(await readError(res));
-  const json = await res.json();
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
   return json.data;
+}
+
+const ghTreeCache = new Map();
+async function githubTree(repo, ref, force = false) {
+  const key = `${repo}@${ref || ''}`;
+  if (!force && ghTreeCache.has(key)) return ghTreeCache.get(key);
+  const data = await githubApi('tree', { repo, ref });
+  ghTreeCache.set(key, data);
+  return data;
+}
+
+async function executeGithubTool(name, args = {}) {
+  const cfg = settings.github || {};
+  if (!cfg.on) return 'GitHub connector is not enabled. Ask the user to enable it in Settings → Connector.';
+  const repo = String(args.repo || cfg.repo || '').trim();
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) return 'GitHub error: a repository is required (format: owner/repo).';
+  const ref = String(args.ref || cfg.ref || '').trim();
+  try {
+    if (name === 'github_list_files') {
+      const tree = await githubTree(repo, ref);
+      const rawPrefix = String(args.path || '').trim().replace(/^\.?\/+/, '').replace(/\/+$/, '');
+      const paths = tree.entries
+        .filter((entry) => entry.type === 'blob' && (!rawPrefix || entry.path === rawPrefix || entry.path.startsWith(`${rawPrefix}/`)))
+        .map((entry) => entry.path)
+        .sort((a, b) => a.localeCompare(b));
+      const listed = paths.slice(0, 400);
+      if (paths.length > 400) listed.push(`… (listing capped at 400 files)`);
+      if (tree.truncated) listed.push('… (repository tree truncated by GitHub)');
+      return listed.join('\n') || '(no files found)';
+    }
+    if (name === 'github_read_file') {
+      if (typeof args.path !== 'string' || !args.path.trim()) throw new Error('path is required.');
+      const file = await githubApi('file', { repo, ref, path: args.path });
+      const content = String(file.content ?? '');
+      if (byteLength(content) > 1024 * 1024) throw new Error('File exceeds 1 MB.');
+      return content || '(empty file)';
+    }
+    if (name === 'github_search') {
+      const query = String(args.query || '').trim();
+      if (!query) throw new Error('query must not be empty.');
+      const result = await githubApi('search', { repo, query });
+      const items = Array.isArray(result.items) ? result.items : [];
+      if (!items.length) return '(no matches)';
+      const lines = items.map((item) => `${item.repository}:${item.path}`);
+      if (Number(result.total_count) > items.length) lines.push(`… ${result.total_count} matches total`);
+      return lines.join('\n');
+    }
+    return `Unknown GitHub tool: ${name}.`;
+  } catch (error) {
+    return `GitHub error: ${error.message}`;
+  }
 }
 
 /* ---------------- send flows ---------------- */
@@ -482,6 +719,8 @@ async function sendAgent(text) {
   setBusy(true);
   activeController = new AbortController();
   setStatus('menganalisis…', 'busy');
+  let liveAssistant = null;
+  let liveThinking = null;
   try {
     const finalText = await runAgentLoop({
       task: text,
@@ -492,27 +731,82 @@ async function sendAgent(text) {
         maxTurns: settings.maxTurns,
         approval: runtimeAuto ? 'auto' : settings.approval,
         system: settings.system,
+        github: githubSettings(),
       },
-      callModel: ({ messages, tools }) => callChatOnce({ messages, tools }),
+      callModel: async ({ messages, tools }) => {
+        // Finalize the previous turn's live bubbles before starting a new stream.
+        if (liveAssistant) {
+          liveAssistant.streaming = false;
+          updateItem(liveAssistant);
+        }
+        if (liveThinking) {
+          liveThinking.streaming = false;
+          updateItem(liveThinking);
+        }
+        liveAssistant = null;
+        liveThinking = null;
+        const result = await streamCompletion({
+          messages,
+          tools,
+          onText: (delta) => {
+            if (!liveAssistant) liveAssistant = appendItem({ kind: 'assistant', text: '', streaming: true });
+            liveAssistant.text += delta;
+            setStatus('mengetik…', 'busy');
+            scheduleRender(liveAssistant);
+          },
+          onReasoning: (delta) => {
+            if (!liveThinking) liveThinking = appendItem({ kind: 'thinking', text: '', streaming: true });
+            liveThinking.text += delta;
+            setStatus('berpikir…', 'busy');
+            scheduleRender(liveThinking);
+          },
+        });
+        if (liveThinking) {
+          liveThinking.streaming = false;
+          updateItem(liveThinking);
+          liveThinking = null;
+        }
+        if (result.aborted) throw new Error('STOPPED');
+        if (result.error) throw new Error(result.error);
+        return buildStreamData(settings.api, result);
+      },
       onStatus: (status) => (status ? setStatus(status, 'busy') : setStatus('siap', 'idle')),
       onActivity: (activityText) => appendItem({ kind: 'activity', text: activityText, output: null, state: 'run' }),
       onToolResult: (name, output, info) => {
         const last = feed.at(-1);
         if (last?.kind === 'activity') {
           last.output = String(output ?? '');
-          const failed = !info.approved || /^Tool error:/i.test(String(output)) || /^Unknown tool/i.test(String(output));
+          const failed = !info.approved || /^(Tool|GitHub) error:|^Unknown tool/i.test(String(output));
           last.state = failed ? 'error' : 'done';
           updateItem(last);
         }
         if (name === 'write_file' || name === 'edit_file') renderFiles();
       },
-      onIntermediate: (text) => appendItem({ kind: 'assistant', text, streaming: false }),
+      onIntermediate: (entry) => {
+        // Text streamed live is already on screen — only add when it wasn't.
+        if (!(liveAssistant && liveAssistant.text)) appendItem({ kind: 'assistant', text: entry });
+      },
       onApproval: askApproval,
       shouldStop: () => aborted,
+      executeGithub: (name, args) => executeGithubTool(name, args),
     });
-    appendItem({ kind: 'assistant', text: finalText });
+    const last = feed.at(-1);
+    if (liveAssistant && last === liveAssistant && liveAssistant.text === finalText) {
+      liveAssistant.streaming = false;
+      updateItem(liveAssistant);
+    } else {
+      appendItem({ kind: 'assistant', text: finalText });
+    }
     setStatus('siap', 'idle');
   } catch (error) {
+    if (liveAssistant) {
+      liveAssistant.streaming = false;
+      updateItem(liveAssistant);
+    }
+    if (liveThinking) {
+      liveThinking.streaming = false;
+      updateItem(liveThinking);
+    }
     if (error.message === 'STOPPED' || error.name === 'AbortError') {
       appendItem({ kind: 'system', text: 'Dijeda oleh Anda. Riwayat tetap tersimpan — lanjutkan kapan saja.' });
       setStatus('dijeda', 'idle');
@@ -534,87 +828,66 @@ async function sendChat(text) {
   pushUser(text);
   histories.chat.push({ role: 'user', content: text });
   const assistant = appendItem({ kind: 'assistant', text: '', streaming: true });
+  let thinking = null;
   setBusy(true);
   setStatus('menghubungkan…', 'busy');
-  let gotAny = false;
   try {
     activeController = new AbortController();
-    const messages = trimMessages([
+    const messages = [
       ...(settings.system ? [{ role: 'system', content: settings.system }] : []),
       ...histories.chat,
-    ]);
-    const res = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ settings: payloadSettings(), messages, stream: true }),
-      signal: activeController.signal,
+    ];
+    const result = await streamCompletion({
+      messages,
+      onText: (delta) => {
+        assistant.text += delta;
+        setStatus('mengetik…', 'busy');
+        scheduleRender(assistant);
+      },
+      onReasoning: (delta) => {
+        if (!thinking) thinking = appendItem({ kind: 'thinking', text: '', streaming: true });
+        thinking.text += delta;
+        setStatus('berpikir…', 'busy');
+        scheduleRender(thinking);
+      },
     });
-    if (!res.ok || !res.body) throw new Error(await readError(res));
-    setStatus('mengetik…', 'busy');
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let done = false;
-    let pendingRender = false;
-    const scheduleRender = () => {
-      if (pendingRender) return;
-      pendingRender = true;
-      requestAnimationFrame(() => {
-        pendingRender = false;
-        updateItem(assistant);
-      });
-    };
-    while (!done) {
-      const { value, done: readerDone } = await reader.read();
-      if (readerDone) break;
-      buffer += decoder.decode(value, { stream: true });
-      let boundary;
-      while ((boundary = buffer.indexOf('\n\n')) !== -1) {
-        const frame = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        for (const line of frame.split('\n')) {
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (payload === '[DONE]') { done = true; break; }
-          let event;
-          try { event = JSON.parse(payload); } catch { continue; }
-          if (event.error) throw new Error(event.error);
-          if (typeof event.delta === 'string' && event.delta) {
-            assistant.text += event.delta;
-            gotAny = true;
-            scheduleRender();
-          }
-        }
-      }
+    if (thinking) {
+      thinking.streaming = false;
+      updateItem(thinking);
     }
-    assistant.streaming = false;
-    if (!assistant.text) assistant.text = '(Model tidak mengembalikan teks.)';
-    updateItem(assistant);
-    histories.chat.push({ role: 'assistant', content: assistant.text });
-    setStatus('siap', 'idle');
-  } catch (error) {
-    assistant.streaming = false;
-    if (error.name === 'AbortError') {
-      if (!assistant.text) {
-        const index = feed.indexOf(assistant);
-        if (index >= 0) { feed.splice(index, 1); feedNodes.splice(index, 1); }
-        assistant._node?.remove();
-      } else {
+    const finalText = result.text || (result.completed ? extractText(result.completed, settings.api) : '') || '';
+    if (result.aborted) {
+      if (!assistant.text && finalText) assistant.text = finalText;
+      if (assistant.text) {
+        assistant.streaming = false;
+        updateItem(assistant);
         histories.chat.push({ role: 'assistant', content: assistant.text });
+      } else {
+        removeItem(assistant);
       }
       appendItem({ kind: 'system', text: 'Streaming dihentikan.' });
       setStatus('dijeda', 'idle');
-    } else {
-      if (!gotAny) {
-        const index = feed.indexOf(assistant);
-        if (index >= 0) { feed.splice(index, 1); feedNodes.splice(index, 1); }
-        assistant._node?.remove();
-      } else {
-        histories.chat.push({ role: 'assistant', content: assistant.text });
-      }
-      appendItem({ kind: 'error', text: `Permintaan gagal: ${error.message}` });
+    } else if (result.error && !assistant.text && !finalText) {
+      removeItem(assistant);
+      appendItem({ kind: 'error', text: `Permintaan gagal: ${result.error}` });
       setStatus('error', 'error');
+    } else {
+      if (!assistant.text) assistant.text = finalText || '(Model tidak mengembalikan teks.)';
+      assistant.streaming = false;
+      updateItem(assistant);
+      histories.chat.push({ role: 'assistant', content: assistant.text });
+      if (result.error) {
+        appendItem({ kind: 'system', text: `Stream terputus: ${result.error}` });
+        setStatus('error', 'error');
+      } else {
+        setStatus('siap', 'idle');
+      }
     }
+  } catch (error) {
+    assistant.streaming = false;
+    removeItem(assistant);
+    appendItem({ kind: 'error', text: `Permintaan gagal: ${error.message}` });
+    setStatus('error', 'error');
   } finally {
     setBusy(false);
     activeController = null;
@@ -649,6 +922,7 @@ function clearSession(message = 'Percakapan dibersihkan.') {
   runtimeAuto = false;
   restoreFeed();
   persistAll();
+  try { writeSessionCookies(); } catch { /* ignore */ }
   updateSessionTitle();
   setStatus('siap', 'idle');
   toast(message);
@@ -693,12 +967,18 @@ function updateEditorMeta() {
 
 function openFile(path) {
   if (!Object.hasOwn(workspace, path)) return;
+  fileSource = 'local';
+  ghFileMeta = null;
   currentFilePath = path;
   $('fileTitle').textContent = path;
   $('filePathField').hidden = true;
-  $('fileEditor').value = String(workspace[path] ?? '');
+  const editor = $('fileEditor');
+  editor.readOnly = false;
+  editor.value = String(workspace[path] ?? '');
+  $('fileSaveBtn').hidden = false;
   $('fileDeleteBtn').hidden = false;
   $('fileDownloadBtn').hidden = false;
+  $('fileCopyBtn').hidden = true;
   $('fileState').textContent = '';
   updateEditorMeta();
   openModal('fileModal');
@@ -707,13 +987,19 @@ function openFile(path) {
 }
 
 function newFile() {
+  fileSource = 'local';
+  ghFileMeta = null;
   currentFilePath = null;
   $('fileTitle').textContent = 'File baru';
   $('filePathField').hidden = false;
   $('filePath').value = '';
-  $('fileEditor').value = '';
+  const editor = $('fileEditor');
+  editor.readOnly = false;
+  editor.value = '';
+  $('fileSaveBtn').hidden = false;
   $('fileDeleteBtn').hidden = true;
   $('fileDownloadBtn').hidden = true;
+  $('fileCopyBtn').hidden = true;
   $('fileState').textContent = '';
   updateEditorMeta();
   openModal('fileModal');
@@ -721,7 +1007,56 @@ function newFile() {
   setTimeout(() => $('filePath').focus(), 60);
 }
 
+function openGithubViewer({ repo, ref, path, content }) {
+  fileSource = 'gh';
+  ghFileMeta = { repo, ref, path };
+  currentFilePath = null;
+  $('fileTitle').textContent = `${repo}:${path}`;
+  $('filePathField').hidden = true;
+  const editor = $('fileEditor');
+  editor.readOnly = true;
+  editor.value = String(content ?? '');
+  $('fileSaveBtn').hidden = true;
+  $('fileDeleteBtn').hidden = true;
+  $('fileDownloadBtn').hidden = false;
+  $('fileCopyBtn').hidden = false;
+  $('fileState').textContent = 'baca-saja · GitHub';
+  updateEditorMeta();
+  openModal('fileModal');
+  renderFiles();
+}
+
+async function openGithubFile(repo, ref, path) {
+  try {
+    const file = await githubApi('file', { repo, ref, path });
+    openGithubViewer({ repo, ref, path, content: file.content });
+  } catch (error) {
+    toast(`Gagal membuka file: ${error.message}`, 'error');
+  }
+}
+
+function copyToWorkspace() {
+  if (fileSource !== 'gh' || !ghFileMeta) return;
+  let target;
+  try {
+    target = normalizePath(ghFileMeta.path);
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  if (Object.hasOwn(workspace, target)) {
+    toast(`Sudah ada di workspace: ${target}`, 'error');
+    return;
+  }
+  workspace[target] = $('fileEditor').value;
+  persistAll();
+  renderFiles();
+  closeModal('fileModal');
+  toast(`Disalin ke workspace: ${target}`);
+}
+
 function saveFile() {
+  if (fileSource === 'gh') return;
   const content = $('fileEditor').value;
   let path = currentFilePath;
   if (!path) {
@@ -756,13 +1091,14 @@ function deleteFile() {
 }
 
 function downloadFile() {
-  if (!currentFilePath) return;
+  const sourceName = fileSource === 'gh' && ghFileMeta ? ghFileMeta.path : currentFilePath;
+  if (!sourceName) return;
   const content = $('fileEditor').value;
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = currentFilePath.split('/').pop() || 'file.txt';
+  anchor.download = sourceName.split('/').pop() || 'file.txt';
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
@@ -801,6 +1137,10 @@ function fillSettingsForm() {
   $('setApproval').value = settings.approval;
   $('setSystem').value = settings.system;
   $('setHeaders').value = settings.headers;
+  $('setGithubOn').checked = Boolean(settings.github?.on);
+  $('setGithubToken').value = settings.github?.token || '';
+  $('setGithubRepo').value = settings.github?.repo || '';
+  $('setGithubRef').value = settings.github?.ref || '';
   updateApprovalNote();
 }
 
@@ -835,6 +1175,16 @@ function collectSettingsForm() {
   if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 30) throw new Error('Putaran agent harus 1–30.');
   if (!['ask', 'auto'].includes(approval)) throw new Error('Mode persetujuan tidak dikenal.');
 
+  const github = {
+    on: $('setGithubOn').checked,
+    token: $('setGithubToken').value.trim(),
+    repo: $('setGithubRepo').value.trim(),
+    ref: $('setGithubRef').value.trim(),
+  };
+  if (github.repo && !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(github.repo)) {
+    throw new Error('Repo GitHub harus format owner/nama, contoh: facebook/react.');
+  }
+
   return {
     provider,
     endpoint,
@@ -849,6 +1199,7 @@ function collectSettingsForm() {
     approval,
     system: $('setSystem').value,
     headers: $('setHeaders').value,
+    github,
   };
 }
 
@@ -868,6 +1219,9 @@ function saveSettingsFromForm() {
   }
   settings = next;
   save(STORAGE.settings, settings);
+  ghTreeCache.clear();
+  $('ghRepo').value = settings.github.repo || '';
+  $('ghRef').value = settings.github.ref || '';
   applyChrome();
   closeModal('settingsModal');
   toast('Pengaturan tersimpan.');
@@ -1018,7 +1372,18 @@ function wire() {
   $('fileCancelBtn').addEventListener('click', () => closeModal('fileModal'));
   $('fileSaveBtn').addEventListener('click', saveFile);
   $('fileDownloadBtn').addEventListener('click', downloadFile);
+  $('fileCopyBtn').addEventListener('click', copyToWorkspace);
   $('fileDeleteBtn').addEventListener('click', () => confirmAction($('fileDeleteBtn'), 'Hapus permanen?', deleteFile));
+
+  $('ghLoadBtn').addEventListener('click', loadGithubRepo);
+  for (const id of ['ghRepo', 'ghRef']) {
+    $(id).addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        loadGithubRepo();
+      }
+    });
+  }
   $('fileEditor').addEventListener('input', updateEditorMeta);
   $('fileEditor').addEventListener('keydown', (event) => {
     if (event.key === 'Tab') {
@@ -1046,6 +1411,60 @@ function setMode(next) {
   promptEl.focus();
 }
 
+/* ---------------- GitHub sidebar ---------------- */
+async function loadGithubRepo() {
+  const button = $('ghLoadBtn');
+  if (button.disabled || button.dataset.busy === '1') return;
+  const repo = $('ghRepo').value.trim();
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+    toast('Format repo: owner/nama — contoh: facebook/react', 'error');
+    return;
+  }
+  const ref = $('ghRef').value.trim();
+  button.dataset.busy = '1';
+  $('ghStatus').textContent = 'memuat…';
+  try {
+    const tree = await githubTree(repo, ref, true);
+    renderGithubList(repo, ref, tree);
+    toast(`Repo ${repo} dimuat.`);
+  } catch (error) {
+    $('ghStatus').textContent = 'gagal';
+    toast(`GitHub: ${error.message}`, 'error');
+  } finally {
+    delete button.dataset.busy;
+  }
+}
+
+function renderGithubList(repo, ref, tree) {
+  const list = $('ghList');
+  list.replaceChildren();
+  const blobs = tree.entries
+    .filter((entry) => entry.type === 'blob')
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .slice(0, 400);
+  for (const entry of blobs) {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.title = entry.path;
+    const ext = document.createElement('span');
+    ext.className = 'file-ext';
+    ext.textContent = fileExt(entry.path);
+    const name = document.createElement('span');
+    name.className = 'file-name';
+    name.textContent = entry.path;
+    button.append(ext, name);
+    button.onclick = () => openGithubFile(repo, ref, entry.path);
+    li.append(button);
+    list.append(li);
+  }
+  $('ghEmpty').hidden = blobs.length > 0;
+  $('ghEmpty').textContent = blobs.length
+    ? (tree.truncated ? 'Tree dipotong GitHub — sebagian file tidak terdaftar.' : '')
+    : 'Tidak ada file di repo ini.';
+  $('ghStatus').textContent = `${blobs.length} file${tree.truncated ? ' (potong)' : ''}`;
+}
+
 /* ---------------- init ---------------- */
 function init() {
   wire();
@@ -1054,6 +1473,14 @@ function init() {
   restoreFeed();
   renderFiles();
   setStatus('siap', 'idle');
+  if (!hasStoredSession && feed.length) {
+    // Session came from cookies — mirror it back into localStorage.
+    save(STORAGE.history, histories);
+    persistFeed();
+    save(STORAGE.mode, mode);
+  }
+  // Issue/refresh the httpOnly session cookie (identity for the functions).
+  fetch('/api/session', { method: 'POST' }).catch(() => {});
   if (!storedSettings) {
     setTimeout(() => {
       openSettings();

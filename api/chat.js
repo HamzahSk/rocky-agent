@@ -1,5 +1,5 @@
 import { requestApi } from '../lib/http.js';
-import { extractText, makePayload, resolveEndpoint } from '../lib/protocol.js';
+import { extractStreamEvent, makePayload, resolveEndpoint } from '../lib/protocol.js';
 import { finiteNumber, readBody, sanitizeHeaders, sanitizeMessages, sendJson, statusFromUpstream } from '../lib/server.js';
 
 const API_STYLES = new Set(['chat-completions', 'responses', 'completions']);
@@ -8,7 +8,11 @@ const API_STYLES = new Set(['chat-completions', 'responses', 'completions']);
  * Stateless model proxy for the browser app.
  * Body: { settings, messages, tools?, stream? }
  * - non-stream: 200 { data: <provider json> }
- * - stream:      text/event-stream of `data: {"delta":"…"}` frames, ends with `data: [DONE]`
+ * - stream:      text/event-stream of structured frames, ends with `data: [DONE]`:
+ *                {"delta":"…"}            assistant text (real-time)
+ *                {"reasoning":"…"}        model thinking (real-time)
+ *                {"tool_calls":[{…}]}     tool-call fragments to merge by index
+ *                {"completed":{…}}        authoritative provider payload
  * The API key (browser-provided or env fallback) is used only to forward this
  * single request; nothing is logged or persisted between invocations.
  */
@@ -60,7 +64,7 @@ export default async function handler(req, res) {
   const maxTokens = finiteNumber(settings.maxTokens, { min: 1, max: 100000, integer: true });
   const timeout = finiteNumber(settings.timeout, { min: 1000, max: 300000, integer: true }) ?? 60000;
   const headers = sanitizeHeaders(settings.headers);
-  const wantsStream = body.stream === true && !tools;
+  const wantsStream = body.stream === true;
 
   let payload;
   if (api === 'responses') {
@@ -113,7 +117,8 @@ export default async function handler(req, res) {
   };
 
   try {
-    let emitted = false;
+    let forwarded = false;
+    const emit = (frame) => { forwarded = true; write(frame); };
     const result = await requestApi({
       url,
       api,
@@ -123,11 +128,17 @@ export default async function handler(req, res) {
       timeout,
       stream: true,
       signal: controller.signal,
-      onStream: (delta) => { emitted = true; write({ delta }); },
+      onEvent: (raw) => {
+        const event = extractStreamEvent(raw, api);
+        if (event.text) emit({ delta: event.text });
+        if (event.reasoning) emit({ reasoning: event.reasoning });
+        if (event.tool_calls?.length) emit({ tool_calls: event.tool_calls });
+        if (event.completed) emit({ completed: event.completed });
+      },
     });
-    if (!emitted) {
-      const text = typeof result.data === 'string' ? result.data : extractText(result.data, api);
-      if (text) write({ delta: text });
+    if (!forwarded && result.data !== null && result.data !== undefined) {
+      // Provider ignored the stream flag and returned JSON — hand it over whole.
+      write({ completed: typeof result.data === 'string' ? { choices: [{ message: { content: result.data } }] } : result.data });
     }
     if (!res.writableEnded) {
       try { res.write('data: [DONE]\n\n'); } catch { /* client gone */ }
