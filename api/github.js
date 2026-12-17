@@ -1,7 +1,8 @@
 import { requestApi } from '../lib/http.js';
 import { readBody, sendJson, statusFromUpstream } from '../lib/server.js';
+import { readGithubSession } from '../lib/github-oauth.js';
 
-const ACTIONS = new Set(['repo', 'tree', 'file', 'search']);
+const ACTIONS = new Set(['repo', 'tree', 'file', 'search', 'repos']);
 const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
 function githubBase() {
@@ -24,7 +25,9 @@ function encodeContentPath(path) {
 /**
  * Read-only GitHub proxy so the browser (and the agent) can browse repos
  * without CORS issues and without exposing the token to third parties.
- * Body: { settings: { token }, action: repo|tree|file|search, repo, path?, ref?, query? }
+ * Token priority: GitHub OAuth session cookie (api/github-auth.js) →
+ * settings.token (legacy PAT) → GITHUB_TOKEN env.
+ * Body: { settings: { token? }, action: repo|tree|file|search|repos, repo, path?, ref?, query? }
  */
 export default async function handler(req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
@@ -38,15 +41,35 @@ export default async function handler(req, res) {
   const action = String(body.action || '');
   if (!ACTIONS.has(action)) return sendJson(res, 400, { error: 'Unknown GitHub action.' });
 
-  const token = String(settings.token || '') || process.env.GITHUB_TOKEN || '';
+  const oauth = readGithubSession(req);
+  const token = oauth?.token || String(settings.token || '') || process.env.GITHUB_TOKEN || '';
+  const headers = commonHeaders(token);
+  const base = githubBase();
+
+  if (action === 'repos') {
+    if (!token) return sendJson(res, 401, { error: 'Hubungkan akun GitHub dulu (Pengaturan → Connector).' });
+    try {
+      const result = await requestApi({
+        url: `${base}/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member`,
+        method: 'GET', api: 'custom', headers, timeout: 20000, stream: false,
+      });
+      const repos = (Array.isArray(result.data) ? result.data : []).map((item) => ({
+        full_name: item.full_name,
+        private: Boolean(item.private),
+        default_branch: item.default_branch || 'main',
+      }));
+      return sendJson(res, 200, { data: { repos } });
+    } catch (error) {
+      return sendJson(res, statusFromUpstream(error.message), { error: error.message });
+    }
+  }
+
   const repo = String(body.repo || '').trim();
   if (!REPO_RE.test(repo)) return sendJson(res, 400, { error: 'repo must look like owner/name.' });
   if (action === 'search' && !token) {
-    return sendJson(res, 401, { error: 'GitHub code search requires a token. Add one in Settings → Connector.' });
+    return sendJson(res, 401, { error: 'GitHub code search requires a signed-in GitHub account. Connect it in Settings → Connector.' });
   }
 
-  const headers = commonHeaders(token);
-  const base = githubBase();
   let url;
   if (action === 'repo') {
     url = `${base}/repos/${repo}`;

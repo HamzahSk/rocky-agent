@@ -297,7 +297,7 @@ test('github search without any token is rejected before hitting the API', async
   const res = makeRes();
   await githubHandler(jsonReq({ action: 'search', repo: 'acme/site', query: 'x', settings: {} }), res);
   assert.equal(res.statusCode, 401);
-  assert.match(JSON.parse(res.text).error, /token/i);
+  assert.match(JSON.parse(res.text).error, /GitHub account/i);
 });
 
 test('chat streaming forwards tool-call fragments and falls back to completed JSON', async () => {
